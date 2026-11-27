@@ -321,7 +321,7 @@ where
         for _ in 0..steps {
             let p = self.step_direction(config.subproblem);
             let predicted = self.predicted_reduction(&p);
-            if predicted <= T::epsilon() {
+            if !predicted.is_finite() || predicted <= T::zero() {
                 self.radius = self.radius * quarter;
                 continue;
             }
@@ -406,7 +406,7 @@ where
         let p = self.step_direction(config.subproblem);
         let predicted = self.predicted_reduction(&p);
         let quarter = T::literal(0.25);
-        if predicted <= T::epsilon() {
+        if !predicted.is_finite() || predicted <= T::zero() {
             self.radius = self.radius * quarter;
             return Ok(());
         }
@@ -555,6 +555,28 @@ mod tests {
         assert_relative_eq!(Vector::get(&result.x, 1), 0.0, epsilon = 1e-10);
         assert!(result.evals.g() > 0);
         assert!(result.evals.h() > 0);
+    }
+
+    #[test]
+    fn trust_region_takes_positive_steps_below_scalar_epsilon() {
+        let input: Vector<f32> = [1e-4].into();
+        let result = TrustRegion::<f32>::default()
+            .process(
+                &Quadratic,
+                &(),
+                input.clone(),
+                TrustRegionConfig::default(),
+                Callbacks::empty()
+                    .with_terminator(TrustRegionGTerminator::new(1e-7).unwrap())
+                    .with_terminator(MaxSteps(5)),
+            )
+            .unwrap();
+        let fixed = TrustRegion::<f32>::default()
+            .run_steps(&Quadratic, &(), input, TrustRegionConfig::default(), 1)
+            .unwrap();
+        assert!(result.message.success());
+        assert!(result.fx < 1e-14);
+        assert_eq!(fixed.fx, result.fx);
     }
 
     #[test]
