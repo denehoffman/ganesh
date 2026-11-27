@@ -2,7 +2,7 @@
 
 use crate::core::{LinearAlgebra, Matrix, NalgebraProvider, RealScalar, Vector};
 use crate::error::{GaneshError, GaneshResult};
-use crate::traits::{CostFunction, Gradient, LogDensity};
+use crate::traits::{CostFunction, Gradient, GradientHessian, LogDensity, ValueGradientHessian};
 use serde::Serialize;
 use std::marker::PhantomData;
 
@@ -171,7 +171,7 @@ where
                     .to_external_component_hessian(component, &intermediate),
             )
             .mul_mat(&inner_jacobian);
-        for intermediate_component in 0..internal.len() {
+        for intermediate_component in 0..intermediate.len() {
             hessian = &hessian
                 + &self
                     .inner
@@ -825,6 +825,40 @@ where
             |transform| transform.pullback_hessian(internal, &gradient, &hessian),
         ))
     }
+
+    fn gradient_with_hessian(
+        &self,
+        internal: &Vector<T, B>,
+        args: &U,
+    ) -> Result<GradientHessian<T, B>, E> {
+        let Some(transform) = self.transform else {
+            return self.problem.gradient_with_hessian(internal, args);
+        };
+        let external = transform.to_external(internal);
+        let (gradient, hessian) = self.problem.gradient_with_hessian(&external, args)?;
+        let hessian = transform.pullback_hessian(internal, &gradient, &hessian);
+        let gradient = transform.pullback_gradient(internal, &gradient);
+        Ok((gradient, hessian))
+    }
+
+    fn evaluate_with_gradient_and_hessian(
+        &self,
+        internal: &Vector<T, B>,
+        args: &U,
+    ) -> Result<ValueGradientHessian<T, B>, E> {
+        let Some(transform) = self.transform else {
+            return self
+                .problem
+                .evaluate_with_gradient_and_hessian(internal, args);
+        };
+        let external = transform.to_external(internal);
+        let (value, gradient, hessian) = self
+            .problem
+            .evaluate_with_gradient_and_hessian(&external, args)?;
+        let hessian = transform.pullback_hessian(internal, &gradient, &hessian);
+        let gradient = transform.pullback_gradient(internal, &gradient);
+        Ok((value, gradient, hessian))
+    }
 }
 
 impl<P, T, B, U, E> LogDensity<T, B, U, E> for TransformedProblem<'_, P, T, B>
@@ -842,6 +876,7 @@ where
 mod tests {
     use super::*;
     use crate::core::NalgebraProvider;
+    use std::cell::Cell;
     use std::convert::Infallible;
 
     struct Quadratic;
@@ -859,6 +894,108 @@ mod tests {
 
         fn hessian(&self, x: &Vector<f64>, _: &()) -> Result<Matrix<f64>, Infallible> {
             Ok(Matrix::identity(x.len()).scale(2.0))
+        }
+    }
+
+    #[derive(Default)]
+    struct FusedQuadratic {
+        gradient_hessian_calls: Cell<usize>,
+        value_gradient_hessian_calls: Cell<usize>,
+    }
+
+    impl CostFunction for FusedQuadratic {
+        fn evaluate(&self, x: &Vector<f64>, args: &()) -> Result<f64, Infallible> {
+            Quadratic.evaluate(x, args)
+        }
+    }
+
+    impl Gradient for FusedQuadratic {
+        fn gradient(&self, x: &Vector<f64>, args: &()) -> Result<Vector<f64>, Infallible> {
+            Quadratic.gradient(x, args)
+        }
+
+        fn hessian(&self, x: &Vector<f64>, args: &()) -> Result<Matrix<f64>, Infallible> {
+            Quadratic.hessian(x, args)
+        }
+
+        fn gradient_with_hessian(
+            &self,
+            x: &Vector<f64>,
+            args: &(),
+        ) -> Result<crate::traits::GradientHessian<f64, NalgebraProvider>, Infallible> {
+            self.gradient_hessian_calls
+                .set(self.gradient_hessian_calls.get() + 1);
+            Quadratic.gradient_with_hessian(x, args)
+        }
+
+        fn evaluate_with_gradient_and_hessian(
+            &self,
+            x: &Vector<f64>,
+            args: &(),
+        ) -> Result<crate::traits::ValueGradientHessian<f64, NalgebraProvider>, Infallible>
+        {
+            self.value_gradient_hessian_calls
+                .set(self.value_gradient_hessian_calls.get() + 1);
+            Quadratic.evaluate_with_gradient_and_hessian(x, args)
+        }
+    }
+
+    struct ParabolicEmbedding;
+
+    impl Transform<f64, NalgebraProvider> for ParabolicEmbedding {
+        fn to_external(&self, internal: &Vector<f64>) -> Vector<f64> {
+            let x = internal.get(0);
+            [x, x * x].into()
+        }
+
+        fn to_internal(&self, external: &Vector<f64>) -> Vector<f64> {
+            [external.get(0)].into()
+        }
+
+        fn to_external_jacobian(&self, internal: &Vector<f64>) -> Matrix<f64> {
+            Matrix::from_vec(2, 1, vec![1.0, 2.0 * internal.get(0)])
+        }
+
+        fn to_external_component_hessian(&self, component: usize, _: &Vector<f64>) -> Matrix<f64> {
+            Matrix::from_vec(1, 1, vec![if component == 1 { 2.0 } else { 0.0 }])
+        }
+    }
+
+    #[test]
+    fn chained_hessian_includes_each_intermediate_coordinate() {
+        let scale = ScaleTransform::from_parameter_scales([1.0, 3.0]).unwrap();
+        let chain = ParabolicEmbedding.then(scale);
+        let hessian = chain.to_external_component_hessian(1, &[1.0].into());
+        assert_eq!(hessian.get(0, 0), 6.0);
+    }
+
+    #[test]
+    fn transformed_problem_forwards_fused_second_order_evaluations() {
+        let embedding = ParabolicEmbedding;
+        let input = [2.0].into();
+        for (transform, expected) in [
+            (None, (4.0, 4.0, 2.0)),
+            (
+                Some(&embedding as &dyn Transform<f64, NalgebraProvider>),
+                (20.0, 36.0, 50.0),
+            ),
+        ] {
+            let problem = FusedQuadratic::default();
+            let wrapped = TransformedProblem::new(&problem, transform);
+            let (value, gradient, hessian) = wrapped
+                .evaluate_with_gradient_and_hessian(&input, &())
+                .unwrap();
+            assert_eq!((value, gradient.get(0), hessian.get(0, 0)), expected);
+            assert_eq!(problem.value_gradient_hessian_calls.get(), 1);
+            assert_eq!(problem.gradient_hessian_calls.get(), 0);
+
+            let (gradient, hessian) = wrapped.gradient_with_hessian(&input, &()).unwrap();
+            assert_eq!(
+                (gradient.get(0), hessian.get(0, 0)),
+                (expected.1, expected.2)
+            );
+            assert_eq!(problem.gradient_hessian_calls.get(), 1);
+            assert_eq!(problem.value_gradient_hessian_calls.get(), 1);
         }
     }
 
