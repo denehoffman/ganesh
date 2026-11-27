@@ -1,0 +1,58 @@
+# Benchmarking and correctness plan
+
+Start with a deterministic evaluations-to-target baseline and the three small numerical regressions in this change. Use the existing Criterion/CodSpeed suite for performance comparisons.
+
+| Order | Work | How to verify it |
+| ---: | --- | --- |
+| 1 | Establish a seeded solver-quality baseline and fix rectangular transform curvature, lost fused callbacks, and low-scale trust-region steps. | Run the CSV benchmark on the base and changed implementations. Compare counts and outcomes and account for any differences. Use targeted regression tests for the three changed paths. |
+| 2 | Correct sampler transitions and density transforms. Address ESS shrink-cap exhaustion alongside active/passive updates, then fix nonlinear sampling Jacobians and convergence diagnostics. | Check individual transitions with deterministic fixtures, including cap exhaustion and stuck traces. Compare independent ensembles on known joint distributions and a transformed bounded target. Measure evaluations per effective sample after the correctness checks. |
+| 3 | Harden optimization at domain and lifecycle edges. Address external-coordinate uncertainty, feasible numerical differentiation, invalid starts, and parity between fresh and resumed runs. | Add the reproduced quadratic, boundary, invalid-input, and checkpoint cases to the test suite. Compare evaluation counts and accepted endpoints with the existing L-BFGS-B fixtures. |
+| 4 | Broaden the benchmark matrix as the release grows. Use COCO/BBOB for optimizer quality, then add NIST StRD for nonlinear least squares and finite-box certificate fixtures for maryada. | Report seeds, dimensions, budgets, target attainment, and timed work. For certification, record gap, point and interval calls, and frontier memory. Compare allocation and timing regressions on cheap and expensive models using Criterion. |
+
+## Run the first baseline
+
+```sh
+cargo run --locked --release --quiet --example evaluations_to_target > evaluations.csv
+cargo run --locked --release --quiet --example evaluations_to_target -- --smoke
+cargo bench --locked --bench benchmark_matrix
+```
+
+The CSV runner covers Rosenbrock and Rastrigin at dimensions 2 and 8. It uses three fixed seeds and the same initial point for every solver in an instance. Nelder–Mead, differential evolution, and CMA-ES run on both problems. L-BFGS-B and trust region also run on Rosenbrock with its analytic gradient. L-BFGS-B skips uncertainty estimation. Trust region uses its default finite-difference Hessian from the analytic gradient, including at finalization. Smoke mode keeps a single dimension and seed and uses a smaller budget.
+
+Both objectives have known minimum zero. `first_hit` is the one-based count of the first actual value evaluation at or below the absolute target. It is empty when the solver misses the target. A value at an evaluated trial qualifies before the solver makes an acceptance decision. `best_value` records the best trial evaluated. The objective wrapper counts actual value and gradient invocations and enforces the value budget, including initialization. A separate iteration cap bounds runs that make no further objective calls.
+
+Compare target hits and call counts across runs with the same dimensions, seeds, budgets, and build settings. Use Criterion for repeated timing comparisons. The CSV's elapsed time is a single observation per run.
+
+## First-pass results
+
+Compared `63d4448` with the initial fixes across all 48 release-mode runs. Target hits, first-hit indices, value-call counts, best values, and stop statuses matched. Only trust-region gradient counts changed. Across its six Rosenbrock runs, gradient calls fell from 1,956 to 1,830 after the transformed objective wrapper stopped reevaluating gradients in combined calls.
+
+## COCO BBOB
+
+The standalone package in [benches/bbob](../../benches/bbob/Cargo.toml) runs the official noiseless BBOB reference suite through a small adapter over `coco-sys`. It exercises all 24 functions, including the shifted and rotated instances. The package needs a C compiler, Clang/libclang, and C standard-library headers. In environments with nonstandard library or header locations, point `LIBCLANG_PATH` at the libclang library directory and supply the system header search paths in `BINDGEN_EXTRA_CLANG_ARGS`. The regular ganesh build and Criterion jobs use their existing dependencies. [COCO suite](https://numbbo.github.io/coco/testsuites/bbob) · [C interface](https://numbbo.github.io/coco-doc/C/)
+
+```sh
+cargo test --locked --manifest-path benches/bbob/Cargo.toml
+cargo run --locked --release --manifest-path benches/bbob/Cargo.toml -- --smoke
+cargo run --locked --release --manifest-path benches/bbob/Cargo.toml > bbob.csv
+cargo run --locked --release --manifest-path benches/bbob/Cargo.toml -- --full > bbob-full.csv
+cargo run --locked --release --manifest-path benches/bbob/Cargo.toml -- \
+    --case 9 10 3 --solver trust-region --budget-per-dimension 200
+```
+
+| Run | Functions | Dimensions | Instances per dimension | Problems | Solver runs |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Smoke | 24 | 2 | 1 | 24 | 120 |
+| Default | 24 | 2, 5, 10 | 5 | 360 | 1,800 |
+| Full | 24 | 2, 3, 5, 10, 20, 40 | 15 | 2,160 | 10,800 |
+
+The tests evaluate all 2,160 problems at their COCO starting points, run all five ganesh solvers over the smoke matrix, and check that numerical derivative probes consume the budget. The CLI uses COCO's starting point and a fixed RNG seed for stochastic solvers. Nelder–Mead, differential evolution, and CMA-ES use point evaluations. L-BFGS-B and trust region use ganesh's numerical derivatives. The default budget is 200 objective evaluations per dimension, including the derivative probes and any finalization calls. An iteration cap also protects runs that make progress without requesting more evaluations. The runner uses ganesh's standard stopping rules and skips optional L-BFGS-B curvature estimation. BBOB is unconstrained, so the suite supplies the starting point and objective over the search domain.
+
+The CSV records the first evaluated point to reach each of four gaps above the reference optimum, from 10 down to `1e-8`. It includes trial points and numerical derivative probes. `best_gap` measures the best evaluation, and `returned_gap` measures the solver's returned fit when it produces one. A returned gap can exceed the best evaluated gap. Empty target fields mean the target was missed. `detail` records the solver's stop message or the nonfinite value and maximum coordinate magnitude from a failing objective call. The documented protocol uses CSV for ganesh regression investigation. COCO observer logs and postprocessing would be a separate step for comparison against the published COCO archive.
+
+### First BBOB findings
+
+Ran all 1,800 default solver cases at 200 calls per dimension and all 10,800 full-suite cases at 50 calls per dimension. Checked coverage, budgets, target ordering, and consistency between hits and best gaps.
+
+- **Large trial steps can hit objective overflow.** Eleven default L-BFGS-B runs stopped on nonfinite Bent Cigar evaluations. For `--case 12 5 1 --solver lbfgsb`, COCO returned infinity on evaluation 12 at a maximum coordinate magnitude of about `9.06e6`. A scratch probe with ganesh's existing opt-in trial-recovery hook reached a best gap of about `3.72e-5` on the same case. The runner records the strict nonfinite outcome so these cases remain visible. The full sweep found 73 Bent Cigar overflows and one on f18. [Trial error contract](../../src/traits/numeric_problem.rs)
+- **L-BFGS-B can report function convergence immediately after a rejected line search.** For `--case 10 2 1 --solver lbfgsb`, it reported `F_EVAL CONVERGED` with a returned gap of about `1.99`. The best evaluated trial had a gap of about `0.0891`. A traced rerun confirmed that the final search rejected that trial and left the iterate unchanged. The function terminator treats that unchanged value as convergence. Add a regression for rejection followed by history reset, then distinguish actual small accepted progress from exhaustion of line-search retries. [L-BFGS-B step and terminator](../../src/algorithms/gradient/lbfgsb.rs)
