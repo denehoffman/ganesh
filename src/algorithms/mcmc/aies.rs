@@ -6,8 +6,8 @@ use crate::core::{
     NalgebraProvider, RandomScalar, Vector,
 };
 use crate::traits::{
-    Algorithm, LogDensity, ProgressStatus, Status, StatusMessage, SupportsParameterNames,
-    Transform, TransformedProblem,
+    Algorithm, LogDensity, ProgressStatus, Status, StatusMessage, StatusType,
+    SupportsParameterNames, Transform, TransformedProblem,
 };
 use fastrand::Rng;
 use std::marker::PhantomData;
@@ -137,6 +137,9 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
+        if matches!(self.message.status_type, StatusType::Failed) {
+            return ControlFlow::Break(());
+        }
         if self.log_density.iter().any(|value| value.is_nan()) {
             self.message.fail_with_message("walker log density is NaN");
             return ControlFlow::Break(());
