@@ -3,6 +3,7 @@
 use crate::core::{LinearAlgebra, RandomScalar, Vector};
 use crate::traits::{Algorithm, Terminator};
 use fastrand::Rng;
+use nalgebra::DVector;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{ops::ControlFlow, sync::Arc};
@@ -99,27 +100,29 @@ pub struct AutocorrelationTerminator {
     terminate: bool,
     c: Option<f64>,
     verbose: bool,
-    /// Recorded mean integrated autocorrelation times.
+    previous_taus: Option<DVector<f64>>,
+    last_checked_draw: Option<usize>,
+    /// Mean integrated autocorrelation times in ensemble sweeps for the current run.
     pub taus: Vec<f64>,
 }
 
 impl AutocorrelationTerminator {
-    /// Set the number of steps between checks.
+    /// Set the number of completed sweeps between checks. Zero disables checks.
     pub const fn with_n_check(mut self, n_check: usize) -> Self {
         self.n_check = n_check;
         self
     }
-    /// Set the minimum number of autocorrelation times required.
+    /// Set the number of autocorrelation times required in each retained trace after discard.
     pub const fn with_n_taus_threshold(mut self, value: usize) -> Self {
         self.n_taus_threshold = value;
         self
     }
-    /// Set the relative autocorrelation-time stability threshold.
+    /// Set the maximum relative change allowed for each parameter's estimate.
     pub const fn with_dtau_threshold(mut self, value: f64) -> Self {
         self.dtau_threshold = value;
         self
     }
-    /// Set the fraction of initial samples discarded for the check.
+    /// Set the fraction of the retained draws discarded from the start of each trace.
     pub const fn with_discard(mut self, value: f64) -> Self {
         self.discard = value;
         self
@@ -155,6 +158,8 @@ impl Default for AutocorrelationTerminator {
             terminate: true,
             c: None,
             verbose: false,
+            previous_taus: None,
+            last_checked_draw: None,
             taus: Vec::new(),
         }
     }
@@ -176,50 +181,96 @@ where
         _args: &U,
         _config: &C,
     ) -> ControlFlow<()> {
-        if current_step % self.n_check != 0 || status.chain.is_empty() {
+        if current_step == 0 {
+            self.taus.clear();
+            self.previous_taus = None;
+            self.last_checked_draw = None;
+        }
+        let sweeps = status.chain_steps;
+        if self.n_check == 0
+            || sweeps == 0
+            || sweeps % self.n_check != 0
+            || !(0.0..1.0).contains(&self.discard)
+            || !self.dtau_threshold.is_finite()
+            || self.dtau_threshold <= 0.0
+        {
             return ControlFlow::Continue(());
         }
-        let discard = (current_step as f64 * self.discard) as usize;
+        let stride = match status.chain_storage {
+            ChainStorageMode::Sampled { keep_every: 0, .. } => return ControlFlow::Continue(()),
+            ChainStorageMode::Sampled { keep_every, .. } => keep_every,
+            ChainStorageMode::Full | ChainStorageMode::Rolling { .. } => 1,
+        };
+        let draw = sweeps / stride;
+        if self.last_checked_draw == Some(draw) {
+            return ControlFlow::Continue(());
+        }
+        self.last_checked_draw = Some(draw);
+        let retained = status.chain.first().map_or(0, Vec::len);
+        let discard = (retained as f64 * self.discard) as usize;
+        let usable = retained.saturating_sub(discard);
+        if usable < 4 {
+            self.previous_taus = None;
+            return ControlFlow::Continue(());
+        }
         let samples = status
             .chain
             .iter()
             .map(|chain| {
                 chain
                     .iter()
-                    .skip(discard.min(chain.len()))
-                    .filter_map(|sample| {
+                    .skip(discard)
+                    .map(|sample| {
                         let values = (0..sample.len())
                             .map(|index| sample.get(index).to_f64())
                             .collect::<Option<Vec<_>>>()?;
-                        Some(nalgebra::DVector::from_vec(values))
+                        Some(DVector::from_vec(values))
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Option<Vec<_>>>()
             })
-            .collect::<Vec<_>>();
-        if samples.iter().any(Vec::is_empty) {
+            .collect::<Option<Vec<_>>>();
+        let Some(samples) = samples else {
+            self.previous_taus = None;
+            return ControlFlow::Continue(());
+        };
+        let taus = integrated_autocorrelation_times(samples, self.c);
+        if taus.is_empty() || taus.iter().any(|&tau| !tau.is_finite() || tau <= 0.0) {
+            self.previous_taus = None;
             return ControlFlow::Continue(());
         }
-        let taus = integrated_autocorrelation_times(samples, self.c);
-        let tau = taus.iter().sum::<f64>() / taus.len() as f64;
-        let enough_steps = tau * (self.n_taus_threshold as f64) < current_step as f64;
+        let longest = taus.iter().copied().fold(0.0, f64::max);
+        let minimum_draws = longest * self.n_taus_threshold as f64;
+        let enough_steps = (usable as f64) >= minimum_draws;
         let dtau = self
-            .taus
-            .last()
-            .map_or(f64::NAN, |previous| (previous - tau).abs() / tau);
+            .previous_taus
+            .as_ref()
+            .filter(|previous| previous.len() == taus.len())
+            .map_or(f64::INFINITY, |previous| {
+                previous
+                    .iter()
+                    .zip(taus.iter())
+                    .map(|(previous, tau)| (previous - tau).abs() / tau)
+                    .fold(0.0, f64::max)
+            });
         let converged = enough_steps && dtau < self.dtau_threshold;
+        let mean = taus.iter().sum::<f64>() / taus.len() as f64;
         if self.verbose {
-            println!("Integrated Autocorrelation Analysis:");
-            println!("τ = \n{taus}");
+            println!("Integrated Autocorrelation Analysis");
+            println!("τ in retained draws = \n{taus}");
             println!(
-                "Minimum steps to converge = {}",
-                (tau * self.n_taus_threshold as f64) as usize
+                "Usable draws = {usable}, required draws = {}",
+                minimum_draws.ceil()
             );
-            println!("Steps completed = {current_step}");
+            println!("Sweeps completed = {sweeps}");
             println!("Δτ/τ = {dtau} (converges if < {})", self.dtau_threshold);
-            println!("Converged: {converged}\n");
+            println!("Converged = {converged}\n");
         }
-        self.taus.push(tau);
+        self.taus.push(mean * stride as f64);
+        self.previous_taus = Some(taus);
         if converged && self.terminate {
+            status
+                .message
+                .succeed_with_message("AUTOCORRELATION CONVERGED");
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -241,6 +292,121 @@ mod transition_tests {
         fn log_density(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
             Ok(-0.5 * x.dot(x))
         }
+    }
+
+    #[test]
+    fn zero_autocorrelation_check_interval_disables_checks() {
+        let init = AIESInit::new(vec![[-1.0].into(), [1.0].into()]).unwrap();
+        let diagnostics = AutocorrelationTerminator::default().with_n_check(0).build();
+        let summary = AIES::<f64>::new(Some(42))
+            .process(
+                &StandardNormal,
+                &(),
+                init,
+                AIESConfig::default(),
+                Callbacks::empty()
+                    .with_terminator(diagnostics.clone())
+                    .with_terminator(MaxSteps(10)),
+            )
+            .unwrap();
+        assert_eq!(summary.dimension, (2, 11, 1));
+        assert!(diagnostics.lock().taus.is_empty());
+    }
+
+    fn check_autocorrelation(
+        terminator: &mut AutocorrelationTerminator,
+        status: &mut EnsembleStatus,
+    ) -> ControlFlow<()> {
+        terminator.check_for_termination(
+            status.chain_steps - 1,
+            &mut AIES::<f64>::default(),
+            &StandardNormal,
+            status,
+            &(),
+            &AIESConfig::default(),
+        )
+    }
+
+    fn autocorrelation_fixture(retained: usize) -> Vec<Vector> {
+        let mut rng = Rng::with_seed(15);
+        (0..retained)
+            .map(|_| [sample_standard_normal::<f64>(&mut rng)].into())
+            .collect()
+    }
+
+    #[test]
+    fn autocorrelation_checks_each_thinned_history_once() {
+        let mut status = EnsembleStatus {
+            chain: vec![autocorrelation_fixture(256)],
+            chain_steps: 2550,
+            chain_storage: ChainStorageMode::Sampled {
+                keep_every: 10,
+                max_samples: None,
+            },
+            ..Default::default()
+        };
+        let mut term = AutocorrelationTerminator::default()
+            .with_n_check(1)
+            .with_n_taus_threshold(1)
+            .with_dtau_threshold(1.0);
+        assert!(check_autocorrelation(&mut term, &mut status).is_continue());
+        assert_eq!(term.taus.len(), 1);
+        assert_eq!(term.taus[0], term.previous_taus.as_ref().unwrap()[0] * 10.0);
+        status.chain_steps += 1;
+        assert!(check_autocorrelation(&mut term, &mut status).is_continue());
+        assert_eq!(term.taus.len(), 1);
+        status.chain_steps += 9;
+        status.chain[0].push([0.0].into());
+        assert!(check_autocorrelation(&mut term, &mut status).is_break());
+        assert!(status.message.success());
+    }
+
+    #[test]
+    fn elapsed_sweeps_cannot_make_up_for_a_short_rolling_history() {
+        let mut status = EnsembleStatus {
+            chain: vec![autocorrelation_fixture(256)],
+            chain_steps: 10_000,
+            chain_storage: ChainStorageMode::Rolling { window: 256 },
+            ..Default::default()
+        };
+        let mut term = AutocorrelationTerminator::default()
+            .with_n_check(1)
+            .with_n_taus_threshold(1000);
+        assert!(check_autocorrelation(&mut term, &mut status).is_continue());
+        status.chain_steps += 1;
+        assert!(check_autocorrelation(&mut term, &mut status).is_continue());
+        assert_eq!(term.taus.len(), 2);
+        assert!(128.0 < 1000.0 * term.taus[1] && 1000.0 * term.taus[1] < 10_000.0);
+    }
+
+    #[test]
+    fn a_slow_parameters_autocorrelation_cannot_be_hidden_by_the_mean() {
+        let trace = autocorrelation_fixture(256)
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| [value.get(0), (index % 128) as f64].into())
+            .collect();
+        let mut status = EnsembleStatus {
+            chain: vec![trace],
+            chain_steps: 1024,
+            chain_storage: ChainStorageMode::Rolling { window: 256 },
+            ..Default::default()
+        };
+        let mut term = AutocorrelationTerminator::default()
+            .with_n_check(1)
+            .with_discard(0.0)
+            .with_sokal_window(2.0);
+        assert!(check_autocorrelation(&mut term, &mut status).is_continue());
+        let taus = term.previous_taus.as_ref().unwrap();
+        let mean = term.taus[0];
+        let longest = taus.max();
+        let threshold = (256.0 / mean) as usize;
+        assert!(mean * threshold as f64 <= 256.0);
+        assert!(longest * threshold as f64 > 256.0);
+        term = term.with_n_taus_threshold(threshold);
+        status.chain_steps += 1;
+        assert!(check_autocorrelation(&mut term, &mut status).is_continue());
+        assert_eq!(term.taus.len(), 2);
     }
 
     struct UniformInterval;
