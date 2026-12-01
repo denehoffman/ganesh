@@ -407,6 +407,15 @@ where
     T: RealScalar,
     B: LinearAlgebra<T> + LinearSolve<T>,
 {
+    fn reset_history(&mut self) {
+        self.s_history.clear();
+        self.y_history.clear();
+        self.history_products = None;
+        self.theta = T::one();
+        self.w_matrix = Matrix::zeros(self.x.len(), 0);
+        self.m_system = None;
+    }
+
     fn bound_limits(bound: ScalarBound<T>) -> (T, T) {
         match bound {
             ScalarBound::Unbounded => (-T::infinity(), T::infinity()),
@@ -918,12 +927,7 @@ where
         self.x = Self::clip(transformed.to_internal(init), config.bounds.as_deref());
         (self.fx, self.gradient) = transformed.evaluate_with_gradient(&self.x, args)?;
         self.f_previous = T::infinity();
-        self.s_history.clear();
-        self.y_history.clear();
-        self.history_products = None;
-        self.theta = T::one();
-        self.w_matrix = Matrix::zeros(self.x.len(), 0);
-        self.m_system = None;
+        self.reset_history();
         self.line_search = config.line_search.clone();
         status.evals.record_fg();
         status.initialize(transformed.to_external(&self.x), self.fx);
@@ -939,85 +943,92 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let unconstrained = Self::is_unconstrained(config.bounds.as_deref());
-        let direction = if unconstrained {
-            self.unconstrained_direction()
-        } else {
-            // History can originate from an unconstrained checkpoint or a previous configuration.
-            if self.m_system.is_none() && !self.s_history.is_empty() {
-                self.update_compact_matrices();
-            }
-            self.bound_constrained_direction(config.bounds.as_deref())
-        };
-        let maximum_step = self
-            .maximum_step(&direction, config.bounds.as_deref())
-            .map_or(config.max_step, |bounded| {
-                if bounded < config.max_step {
-                    bounded
-                } else {
-                    config.max_step
-                }
-            });
-        if let Ok(LineSearchOutput {
-            alpha,
-            fx,
-            gradient,
-        }) = self.line_search.search_from(
-            LineSearchStart {
-                x: &self.x,
-                fx: self.fx,
-                gradient: &self.gradient,
+        let bounds = config.bounds.as_deref();
+        let unconstrained = Self::is_unconstrained(bounds);
+        let (
+            direction,
+            LineSearchOutput {
+                alpha,
+                fx,
+                gradient,
             },
-            &direction,
-            Some(maximum_step),
-            &transformed,
-            args,
-            &mut status.evals,
-        )? {
-            let next_x = Self::clip(
-                self.x.add_scaled(&direction, alpha),
-                config.bounds.as_deref(),
-            );
-            let s = next_x.sub(&self.x);
-            let y = gradient.sub(&self.gradient);
-            let sy = s.dot(&y);
-            let yy = y.dot(&y);
-            if sy > T::epsilon() * yy {
-                let discarded_oldest = self.s_history.len() == config.history_size.max(1);
-                if discarded_oldest {
-                    self.s_history.remove(0);
-                    self.y_history.remove(0);
-                }
-                self.s_history.push(s);
-                self.y_history.push(y);
-                self.theta = yy / sy;
-                if unconstrained {
-                    self.history_products = None;
-                    self.w_matrix = Matrix::zeros(self.x.len(), 0);
-                    self.m_system = None;
-                } else {
-                    if let Some(products) = &mut self.history_products {
-                        **products = products.with_newest(
-                            &self.s_history,
-                            &self.y_history,
-                            discarded_oldest,
-                        );
-                    }
+        ) = loop {
+            let direction = if unconstrained {
+                self.unconstrained_direction()
+            } else {
+                // History can originate from an unconstrained checkpoint or a previous configuration.
+                if self.m_system.is_none() && !self.s_history.is_empty() {
                     self.update_compact_matrices();
                 }
+                self.bound_constrained_direction(bounds)
+            };
+            let maximum_step =
+                self.maximum_step(&direction, bounds)
+                    .map_or(config.max_step, |bounded| {
+                        if bounded < config.max_step {
+                            bounded
+                        } else {
+                            config.max_step
+                        }
+                    });
+            match self.line_search.search_from(
+                LineSearchStart {
+                    x: &self.x,
+                    fx: self.fx,
+                    gradient: &self.gradient,
+                },
+                &direction,
+                Some(maximum_step),
+                &transformed,
+                args,
+                &mut status.evals,
+            )? {
+                Ok(output) => break (direction, output),
+                // Retry once, with an identity Hessian model at the current iterate.
+                Err(_) if !self.s_history.is_empty() => self.reset_history(),
+                Err(_) => {
+                    let projected = self.projected_gradient(bounds);
+                    if (0..projected.len()).all(|index| projected.get(index) == T::zero()) {
+                        status
+                            .message
+                            .succeed_with_message("PROJECTED GRADIENT WITHIN TOLERANCE");
+                    } else {
+                        status.message.fail_with_message("LINE SEARCH FAILED");
+                    }
+                    return Ok(());
+                }
             }
-            self.x = next_x;
-            self.fx = fx;
-            self.gradient = gradient;
-            status.set_position(transformed.to_external(&self.x), self.fx);
-        } else {
-            self.s_history.clear();
-            self.y_history.clear();
-            self.history_products = None;
-            self.theta = T::one();
-            self.w_matrix = Matrix::zeros(self.x.len(), 0);
-            self.m_system = None;
+        };
+        let next_x = Self::clip(self.x.add_scaled(&direction, alpha), bounds);
+        let s = next_x.sub(&self.x);
+        let y = gradient.sub(&self.gradient);
+        let sy = s.dot(&y);
+        let yy = y.dot(&y);
+        if sy > T::epsilon() * yy {
+            let discarded_oldest = self.s_history.len() == config.history_size.max(1);
+            if discarded_oldest {
+                self.s_history.remove(0);
+                self.y_history.remove(0);
+            }
+            self.s_history.push(s);
+            self.y_history.push(y);
+            self.theta = yy / sy;
+            if unconstrained {
+                self.history_products = None;
+                self.w_matrix = Matrix::zeros(self.x.len(), 0);
+                self.m_system = None;
+            } else {
+                if let Some(products) = &mut self.history_products {
+                    **products =
+                        products.with_newest(&self.s_history, &self.y_history, discarded_oldest);
+                }
+                self.update_compact_matrices();
+            }
         }
+        self.x = next_x;
+        self.fx = fx;
+        self.gradient = gradient;
+        status.set_position(transformed.to_external(&self.x), self.fx);
         Ok(())
     }
 
@@ -1206,11 +1217,154 @@ mod gram_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::CostFunction;
+    use crate::traits::{CostFunction, LineSearchResult, StatusType};
     use crate::{Bounds, ScaleTransform};
     use std::convert::Infallible;
 
     struct ShiftedQuadratic;
+
+    #[derive(Clone, Default)]
+    struct RejectQuasiNewtonStep {
+        accept_retry: bool,
+        directions: Vec<f64>,
+    }
+
+    impl<P: Gradient> LineSearch<f64, NalgebraProvider, P> for RejectQuasiNewtonStep {
+        fn search_from(
+            &mut self,
+            start: LineSearchStart<'_, f64>,
+            direction: &Vector,
+            _: Option<f64>,
+            problem: &P,
+            args: &(),
+            evals: &mut crate::core::EvalCounts,
+        ) -> Result<LineSearchResult<f64, NalgebraProvider>, Infallible> {
+            self.directions.push(direction.get(0));
+            let alpha = if start.x.get(0) == 1.0 {
+                0.25
+            } else if self.accept_retry && direction.get(0) == 2.0 {
+                0.5
+            } else {
+                return Ok(Err(LineSearchOutput {
+                    alpha: 0.0,
+                    fx: start.fx,
+                    gradient: start.gradient.clone(),
+                }));
+            };
+            let (fx, gradient) =
+                problem.evaluate_with_gradient(&start.x.add_scaled(direction, alpha), args)?;
+            evals.record_fg();
+            Ok(Ok(LineSearchOutput {
+                alpha,
+                fx,
+                gradient,
+            }))
+        }
+    }
+
+    #[test]
+    fn rejected_quasi_newton_step_retries_without_history() {
+        let mut algorithm = LBFGSB::default();
+        let config = LBFGSBConfig::<f64>::default()
+            .with_line_search(RejectQuasiNewtonStep {
+                accept_retry: true,
+                ..Default::default()
+            })
+            .with_error_mode(LBFGSBErrorMode::Skip);
+        let fit = algorithm
+            .process(
+                &ShiftedQuadratic,
+                &(),
+                [1.0, 0.0],
+                config,
+                Callbacks::empty().with_terminator(LBFGSBFTerminator::new(2.0).unwrap()),
+            )
+            .unwrap();
+        assert_eq!(fit.x.get(0), 3.0);
+        assert!(fit.message.success());
+        assert_eq!(fit.message.text(), Some("F_EVAL CONVERGED"));
+        assert_eq!(algorithm.line_search.directions, [4.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn exhausted_line_search_reports_failure_at_the_last_accepted_point() {
+        let mut algorithm = LBFGSB::default();
+        let config = LBFGSBConfig::<f64>::default()
+            .with_line_search(RejectQuasiNewtonStep::default())
+            .with_error_mode(LBFGSBErrorMode::Skip);
+        let fit = algorithm
+            .process_with_default_callbacks(&ShiftedQuadratic, &(), [1.0, 0.0], config)
+            .unwrap();
+        assert_eq!(fit.message.text(), Some("LINE SEARCH FAILED"));
+        assert!(matches!(fit.message.status_type, StatusType::Failed));
+        assert_eq!(fit.x.get(0), 2.0);
+        assert_eq!(fit.fx, 1.0);
+        assert_eq!(algorithm.line_search.directions, [4.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn resumed_runs_honor_line_search_failure() {
+        let problem = ShiftedQuadratic;
+        let init = Vector::from_vec(vec![1.0, 0.0]);
+        let make_config = || {
+            LBFGSBConfig::<f64>::default()
+                .with_line_search(RejectQuasiNewtonStep::default())
+                .with_error_mode(LBFGSBErrorMode::Skip)
+        };
+        let config = make_config();
+        let mut algorithm = LBFGSB::default();
+        let mut status = GradientStatus::default();
+        algorithm
+            .initialize(&problem, &mut status, &(), &init, &config)
+            .unwrap();
+        algorithm
+            .step(0, &problem, &mut status, &(), &config)
+            .unwrap();
+        let before_failure =
+            CheckpointableAlgorithm::<ShiftedQuadratic, _>::checkpoint(&algorithm, &status, 1);
+        algorithm
+            .step(1, &problem, &mut status, &(), &config)
+            .unwrap();
+        let after_failure =
+            CheckpointableAlgorithm::<ShiftedQuadratic, _>::checkpoint(&algorithm, &status, 2);
+
+        for (checkpoint, directions) in [
+            (&before_failure, &[1.0, 2.0][..]),
+            (&after_failure, &[][..]),
+        ] {
+            let fit = algorithm
+                .process_from_checkpoint(
+                    &problem,
+                    &(),
+                    init.clone(),
+                    make_config(),
+                    checkpoint,
+                    Callbacks::empty().with_terminator(crate::core::MaxSteps(3)),
+                )
+                .unwrap();
+            assert!(matches!(fit.message.status_type, StatusType::Failed));
+            assert_eq!(fit.x.get(0), 2.0);
+            assert_eq!(algorithm.line_search.directions, directions);
+        }
+    }
+
+    #[test]
+    fn stationary_start_converges_even_when_there_is_no_descent_step() {
+        let fit = LBFGSB::<f64>::default()
+            .process_with_default_callbacks(
+                &ShiftedQuadratic,
+                &(),
+                [2.0, 0.0],
+                LBFGSBConfig::default()
+                    .with_bounds([(0.0, 2.0), (-1.0, 1.0)])
+                    .unwrap()
+                    .with_error_mode(LBFGSBErrorMode::Skip),
+            )
+            .unwrap();
+        assert!(fit.message.success());
+        assert_eq!(fit.x.get(0), 2.0);
+        assert_eq!(fit.evals.f(), 1);
+    }
 
     impl<T, B> CostFunction<T, B> for ShiftedQuadratic
     where

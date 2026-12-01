@@ -2,7 +2,7 @@ use crate::{
     core::{
         EvalCounts, LinearAlgebra, Matrix, NalgebraProvider, PseudoInverse, RealScalar, Vector,
     },
-    traits::{ProgressStatus, Status, StatusMessage},
+    traits::{ProgressStatus, Status, StatusMessage, StatusType},
 };
 use std::ops::ControlFlow;
 
@@ -63,7 +63,10 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
-        if self.message.success() {
+        if matches!(
+            self.message.status_type,
+            StatusType::Success | StatusType::Failed
+        ) {
             return ControlFlow::Break(());
         }
         if !self.fx.is_finite() {
