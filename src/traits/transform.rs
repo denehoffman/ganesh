@@ -35,6 +35,16 @@ where
     /// Jacobian of `to_external` at `internal`.
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B>;
 
+    /// Log absolute determinant of the internal-to-external Jacobian for sampling.
+    ///
+    /// Implement this for a one-to-one, same-dimensional map between sampling
+    /// and external density coordinates. Return a finite log determinant on the
+    /// chart, `Some(-∞)` outside its internal domain, or `None` for unsupported
+    /// transforms. Compute the determinant in log space to avoid underflow or overflow.
+    fn log_abs_det_jacobian(&self, _internal: &Vector<T, B>) -> Option<T> {
+        None
+    }
+
     /// Hessian of external component `component` at `internal`.
     fn to_external_component_hessian(
         &self,
@@ -96,6 +106,10 @@ where
         (**self).to_external_jacobian(internal)
     }
 
+    fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
+        (**self).log_abs_det_jacobian(internal)
+    }
+
     fn to_external_component_hessian(
         &self,
         component: usize,
@@ -155,6 +169,21 @@ where
             .mul_mat(&self.inner.to_external_jacobian(internal))
     }
 
+    fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
+        let inner = self.inner.log_abs_det_jacobian(internal)?;
+        if inner == -T::infinity() {
+            return Some(inner);
+        }
+        let outer = self
+            .outer
+            .log_abs_det_jacobian(&self.inner.to_external(internal))?;
+        if outer == -T::infinity() {
+            Some(outer)
+        } else {
+            Some(inner + outer)
+        }
+    }
+
     fn to_external_component_hessian(
         &self,
         component: usize,
@@ -201,6 +230,10 @@ where
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
         Matrix::identity(internal.len())
+    }
+
+    fn log_abs_det_jacobian(&self, _internal: &Vector<T, B>) -> Option<T> {
+        Some(T::zero())
     }
 
     fn to_external_component_hessian(
@@ -428,17 +461,65 @@ where
         &self.bounds
     }
 
+    fn scaled_root(internal: T) -> (T, T) {
+        let magnitude = internal.abs();
+        let scale = if magnitude > T::one() {
+            magnitude
+        } else {
+            T::one()
+        };
+        let unit = internal / scale;
+        let reciprocal = T::one() / scale;
+        (scale, unit.mul_add(unit, reciprocal * reciprocal).sqrt())
+    }
+
+    fn half_width(lower: T, upper: T) -> T {
+        let width = upper - lower;
+        let two = T::literal(2.0);
+        if width.is_finite() {
+            width / two
+        } else {
+            upper / two - lower / two
+        }
+    }
+
+    fn center(lower: T, upper: T) -> T {
+        let sum = lower + upper;
+        let two = T::literal(2.0);
+        if sum.is_finite() {
+            sum / two
+        } else {
+            lower / two + upper / two
+        }
+    }
+
+    fn lower_bounded_component(lower: T, internal: T) -> T {
+        let one = T::one();
+        if internal.abs() <= one {
+            // Keep z separate from the constant so it survives when lower is near -1.
+            let square = internal * internal;
+            let root = (one + square).sqrt();
+            return (lower + one) + internal + square / (root + one);
+        }
+        let (scale, root) = Self::scaled_root(internal);
+        // The scale is |z| here. Rationalize sqrt(1 + z²) - |z|.
+        let correction = (one / scale) / (root + one);
+        if internal < T::zero() {
+            lower + correction
+        } else {
+            internal.mul_add(T::literal(2.0), lower) + correction
+        }
+    }
+
     fn external_component(bound: ScalarBound<T>, internal: T) -> T {
-        let root = (internal * internal + T::one()).sqrt();
         match bound {
             ScalarBound::Unbounded => internal,
-            ScalarBound::Lower(lower) => lower + root + internal,
-            ScalarBound::Upper(upper) => upper - root + internal,
+            ScalarBound::Lower(lower) => Self::lower_bounded_component(lower, internal),
+            ScalarBound::Upper(upper) => -Self::lower_bounded_component(-upper, -internal),
             ScalarBound::Both(lower, upper) => {
-                let two = T::literal(2.0);
-                let center = (lower + upper) / two;
-                let width = (upper - lower) / two;
-                center + width * internal / root
+                let (scale, root) = Self::scaled_root(internal);
+                Self::center(lower, upper)
+                    + Self::half_width(lower, upper) * ((internal / scale) / root)
             }
         }
     }
@@ -456,8 +537,8 @@ where
                 (T::one() / distance - distance) / two
             }
             ScalarBound::Both(lower, upper) => {
-                let center = (lower + upper) / two;
-                let width = (upper - lower) / two;
+                let center = Self::center(lower, upper);
+                let width = Self::half_width(lower, upper);
                 let mut unit = (external - center) / width;
                 let margin = T::epsilon().sqrt();
                 let limit = T::one() - margin;
@@ -471,6 +552,37 @@ where
         }
     }
 
+    fn log_first_derivative(bound: ScalarBound<T>, internal: T) -> T {
+        if matches!(bound, ScalarBound::Unbounded) {
+            return T::zero();
+        }
+        let (scale, root) = Self::scaled_root(internal);
+        let log_root = scale.ln() + root.ln();
+        let ratio = (internal / scale) / root;
+        let one_sided = |ratio: T| {
+            if ratio < T::zero() {
+                // 1 + ratio = 1 / ((1 + z²) * (1 - ratio)).
+                -T::literal(2.0) * log_root - (T::one() - ratio).ln()
+            } else {
+                (T::one() + ratio).ln()
+            }
+        };
+        match bound {
+            ScalarBound::Unbounded => T::zero(),
+            ScalarBound::Lower(_) => one_sided(ratio),
+            ScalarBound::Upper(_) => one_sided(-ratio),
+            ScalarBound::Both(lower, upper) => {
+                let width = upper - lower;
+                let log_half_width = if width.is_finite() {
+                    width.ln() - T::literal(2.0_f64.ln())
+                } else {
+                    Self::half_width(lower, upper).ln()
+                };
+                log_half_width - T::literal(3.0) * log_root
+            }
+        }
+    }
+
     fn first_derivative(bound: ScalarBound<T>, internal: T) -> T {
         let base = internal * internal + T::one();
         let root = base.sqrt();
@@ -479,7 +591,7 @@ where
             ScalarBound::Lower(_) => T::one() + internal / root,
             ScalarBound::Upper(_) => T::one() - internal / root,
             ScalarBound::Both(lower, upper) => {
-                let width = (upper - lower) / T::literal(2.0);
+                let width = Self::half_width(lower, upper);
                 width / (base * root)
             }
         }
@@ -493,7 +605,7 @@ where
             ScalarBound::Lower(_) => T::one() / denominator,
             ScalarBound::Upper(_) => -T::one() / denominator,
             ScalarBound::Both(lower, upper) => {
-                let width = (upper - lower) / T::literal(2.0);
+                let width = Self::half_width(lower, upper);
                 -T::literal(3.0) * width * internal / (denominator * base)
             }
         }
@@ -551,6 +663,21 @@ where
             );
         }
         jacobian
+    }
+
+    fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
+        if internal.len() != self.bounds.len() {
+            return None;
+        }
+        Some(
+            self.bounds
+                .iter()
+                .copied()
+                .enumerate()
+                .fold(T::zero(), |sum, (index, bound)| {
+                    sum + Self::log_first_derivative(bound, internal.get(index))
+                }),
+        )
     }
 
     fn to_external_component_hessian(
@@ -727,6 +854,15 @@ where
         jacobian
     }
 
+    fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
+        if internal.len() != self.multipliers.len() {
+            return None;
+        }
+        Some((0..internal.len()).fold(T::zero(), |sum, index| {
+            sum - self.multipliers.get(index).abs().ln()
+        }))
+    }
+
     fn to_external_component_hessian(
         &self,
         _component: usize,
@@ -737,6 +873,10 @@ where
 }
 
 /// Objective adapter that presents external-space functions in internal coordinates.
+///
+/// Density callbacks supply densities with respect to external coordinates.
+/// The [`LogDensity`] implementation returns NaN for an unsupported transform.
+/// Use [`Self::try_log_density`] to handle that case explicitly.
 pub struct TransformedProblem<'a, P, T, B>
 where
     T: RealScalar,
@@ -770,6 +910,33 @@ where
             || internal.clone(),
             |transform| transform.to_external(internal),
         )
+    }
+
+    /// Evaluate the density in internal coordinates when the transform supports it.
+    ///
+    /// The problem supplies a density with respect to external coordinates. This
+    /// method adds the log absolute Jacobian determinant and returns `Ok(None)`
+    /// if the transform cannot define a sampling density.
+    ///
+    /// # Errors
+    /// Returns the error from the problem's density callback.
+    pub fn try_log_density<U, E>(&self, internal: &Vector<T, B>, args: &U) -> Result<Option<T>, E>
+    where
+        P: LogDensity<T, B, U, E>,
+    {
+        let Some(transform) = self.transform else {
+            return self.problem.log_density(internal, args).map(Some);
+        };
+        let Some(log_jacobian) = transform.log_abs_det_jacobian(internal) else {
+            return Ok(None);
+        };
+        if log_jacobian == -T::infinity() {
+            return Ok(Some(log_jacobian));
+        }
+        let external = transform.to_external(internal);
+        Ok(Some(
+            self.problem.log_density(&external, args)? + log_jacobian,
+        ))
     }
 }
 
@@ -868,7 +1035,9 @@ where
     P: LogDensity<T, B, U, E>,
 {
     fn log_density(&self, internal: &Vector<T, B>, args: &U) -> Result<T, E> {
-        self.problem.log_density(&self.to_external(internal), args)
+        Ok(self
+            .try_log_density(internal, args)?
+            .unwrap_or_else(|| T::literal(f64::NAN)))
     }
 }
 
@@ -878,6 +1047,97 @@ mod tests {
     use crate::core::NalgebraProvider;
     use std::cell::Cell;
     use std::convert::Infallible;
+
+    struct FlatLogDensity;
+
+    impl<T: RealScalar, B: LinearAlgebra<T>> LogDensity<T, B> for FlatLogDensity {
+        fn log_density(&self, _: &Vector<T, B>, _: &()) -> Result<T, Infallible> {
+            Ok(T::zero())
+        }
+    }
+
+    #[test]
+    fn bounded_density_includes_the_change_of_variables() {
+        let bounds = Bounds::<f64>::new([(-1.0, 1.0)]).unwrap();
+        let problem = TransformedProblem::new(&FlatLogDensity, Some(&bounds));
+        let internal = [2.0].into();
+        let actual = problem.log_density(&internal, &()).unwrap();
+        let expected = -1.5 * 5.0_f64.ln();
+        assert!((actual - expected).abs() < 1e-14, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn one_sided_bounds_preserve_small_coordinates_near_zero() {
+        let bounds = Bounds::<f64>::new([(-1.0, f64::INFINITY), (f64::NEG_INFINITY, 1.0)]).unwrap();
+        for offset in [-1e-17, 1e-17] {
+            let internal = [offset, -offset].into();
+            assert_eq!(bounds.to_external(&internal), internal);
+        }
+        let bounds = Bounds::<f32>::new([(-1.0, f32::INFINITY), (f32::NEG_INFINITY, 1.0)]).unwrap();
+        let internal = [1e-9, -1e-9].into();
+        assert_eq!(bounds.to_external(&internal), internal);
+    }
+
+    #[test]
+    fn one_sided_bounds_keep_the_correction_when_larger_terms_cancel() {
+        let offset = f64::EPSILON / 2.0;
+        let bounds = Bounds::<f64>::new([(-1.0 + offset, f64::INFINITY)]).unwrap();
+        let internal = [-offset].into();
+        assert_eq!(bounds.to_external(&internal).get(0), offset * offset / 2.0);
+
+        let bounds =
+            Bounds::<f64>::new([(-1e308, f64::INFINITY), (f64::NEG_INFINITY, 1e308)]).unwrap();
+        let internal = [1e308, -1e308].into();
+        assert_eq!(bounds.to_external(&internal), internal);
+    }
+
+    #[test]
+    fn bounded_log_jacobian_and_mapping_stay_finite_in_the_tails() {
+        let bounds =
+            Bounds::<f64>::new([(0.0, f64::INFINITY), (f64::NEG_INFINITY, 0.0), (-1.0, 1.0)])
+                .unwrap();
+        let magnitude = 1e200;
+        let internal = [-magnitude, magnitude, magnitude].into();
+        let external = bounds.to_external(&internal);
+        assert_eq!(external, [5e-201, -5e-201, 1.0].into());
+        let expected = (-7.0_f64).mul_add(magnitude.ln(), -2.0 * 2.0_f64.ln());
+        assert!((bounds.log_abs_det_jacobian(&internal).unwrap() - expected).abs() < 1e-12);
+
+        let bounds = Bounds::<f32>::new([(0.0, f32::INFINITY), (-1.0, 1.0)]).unwrap();
+        let magnitude = 1e20_f32;
+        let internal = [-magnitude, magnitude].into();
+        assert_eq!(bounds.to_external(&internal), [5e-21, 1.0].into());
+        let expected = (-5.0_f32).mul_add(magnitude.ln(), -2.0_f32.ln());
+        assert!((bounds.log_abs_det_jacobian(&internal).unwrap() - expected).abs() < 1e-4);
+    }
+
+    #[test]
+    fn boxed_transform_chain_adds_log_jacobians_at_each_stage() {
+        let inner: Box<dyn Transform<f64, NalgebraProvider>> =
+            Box::new(ScaleTransform::from_multipliers([-2.0]).unwrap());
+        let outer: Box<dyn Transform<f64, NalgebraProvider>> =
+            Box::new(Bounds::new([(-1.0, 1.0)]).unwrap());
+        let chain = inner.then(outer);
+        let internal = [4.0].into();
+        let problem = TransformedProblem::new(&FlatLogDensity, Some(&chain));
+        let expected = (-1.5_f64).mul_add(5.0_f64.ln(), -2.0_f64.ln());
+        assert!((problem.log_density(&internal, &()).unwrap() - expected).abs() < 1e-14);
+    }
+
+    #[test]
+    fn periodic_and_dimension_changing_transforms_have_no_sampling_density() {
+        let periodic = PeriodicTransform::<f64>::new([Some((-1.0, 1.0))]).unwrap();
+        let chain = IdentityTransform.then(periodic);
+        let internal = [0.25].into();
+        for transform in [
+            &chain as &dyn Transform<f64, NalgebraProvider>,
+            &ParabolicEmbedding,
+        ] {
+            let problem = TransformedProblem::new(&FlatLogDensity, Some(transform));
+            assert_eq!(problem.try_log_density(&internal, &()).unwrap(), None);
+            assert!(problem.log_density(&internal, &()).unwrap().is_nan());
+        }
+    }
 
     struct Quadratic;
 

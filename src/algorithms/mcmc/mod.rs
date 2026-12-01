@@ -231,7 +231,8 @@ where
 mod transition_tests {
     use super::*;
     use crate::core::{utils::sample_standard_normal, Callbacks, MaxSteps};
-    use crate::traits::LogDensity;
+    use crate::traits::{LogDensity, PeriodicTransform};
+    use crate::Bounds;
     use std::convert::Infallible;
 
     struct StandardNormal;
@@ -239,6 +240,103 @@ mod transition_tests {
     impl LogDensity for StandardNormal {
         fn log_density(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
             Ok(-0.5 * x.dot(x))
+        }
+    }
+
+    struct UniformInterval;
+
+    impl LogDensity for UniformInterval {
+        fn log_density(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
+            assert!(
+                (-1.0..=1.0).contains(&x.get(0)),
+                "callback must receive external coordinates"
+            );
+            Ok(0.0)
+        }
+    }
+
+    #[test]
+    fn transformed_samplers_preserve_a_uniform_density_in_external_coordinates() {
+        let mut rng = Rng::with_seed(72);
+        let bounds = Bounds::new([(-1.0, 1.0)]).unwrap();
+        let trials = 4096;
+        let mut moments = [(0.0, 0.0); 2];
+        for _ in 0..trials {
+            let walkers: Vec<Vector> = (0..5)
+                .map(|_| [2.0_f64.mul_add(rng.f64(), -1.0)].into())
+                .collect();
+            let seed = rng.u64(..);
+            let aies = AIES::<f64>::new(Some(seed))
+                .process(
+                    &UniformInterval,
+                    &(),
+                    AIESInit::new(walkers.clone()).unwrap(),
+                    AIESConfig::default().with_transform(bounds.clone()),
+                    Callbacks::empty().with_terminator(MaxSteps(1)),
+                )
+                .unwrap();
+            let ess = ESS::<f64>::new(Some(seed))
+                .process(
+                    &UniformInterval,
+                    &(),
+                    ESSInit::new(walkers).unwrap(),
+                    ESSConfig::default().with_transform(bounds.clone()),
+                    Callbacks::empty().with_terminator(MaxSteps(1)),
+                )
+                .unwrap();
+            for ((sum, squares), summary) in moments.iter_mut().zip([aies, ess]) {
+                assert!(summary.message.success(), "{}", summary.message);
+                for chain in summary.chain {
+                    let x = chain[1].get(0);
+                    *sum += x;
+                    *squares = x.mul_add(x, *squares);
+                }
+            }
+        }
+        let count = f64::from(5 * trials);
+        for (name, (sum, squares)) in ["AIES", "ESS"].into_iter().zip(moments) {
+            let mean = sum / count;
+            let second_moment = squares / count;
+            assert!(mean.abs() < 0.02, "{name}: mean {mean}");
+            assert!(
+                (second_moment - 1.0 / 3.0).abs() < 0.02,
+                "{name}: second moment {second_moment}"
+            );
+        }
+    }
+
+    #[test]
+    fn samplers_report_an_unsupported_transform_before_evaluating_the_density() {
+        let walkers = vec![[-0.25].into(), [0.0].into(), [0.25].into()];
+        let periodic = PeriodicTransform::new([Some((-1.0, 1.0))]).unwrap();
+        let aies = AIES::<f64>::new(Some(42))
+            .process(
+                &StandardNormal,
+                &(),
+                AIESInit::new(walkers.clone()).unwrap(),
+                AIESConfig::default().with_transform(periodic.clone()),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+        let ess = ESS::<f64>::new(Some(42))
+            .process(
+                &StandardNormal,
+                &(),
+                ESSInit::new(walkers).unwrap(),
+                ESSConfig::default().with_transform(periodic),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+        for summary in [aies, ess] {
+            assert_eq!(
+                summary.message.text(),
+                Some("transform does not support sampling densities")
+            );
+            assert!(matches!(
+                summary.message.status_type,
+                crate::traits::StatusType::Failed
+            ));
+            assert_eq!(summary.evals.f(), 0);
         }
     }
 

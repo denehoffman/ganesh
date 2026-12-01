@@ -574,7 +574,9 @@ where
         self
     }
 
-    /// Configure a coordinate transform.
+    /// Configure a sampling transform for a density in external coordinates.
+    ///
+    /// The sampler applies [`Transform::log_abs_det_jacobian`] before testing the slice.
     pub fn with_transform<X>(mut self, transform: X) -> Self
     where
         X: Transform<T, B> + 'static,
@@ -679,25 +681,8 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        status.walkers = init
-            .walkers
-            .iter()
-            .map(|walker| transformed.to_internal(walker))
-            .collect();
-        status.log_density.clear();
-        status.chain = vec![Vec::new(); init.walkers.len()];
-        status.chain_storage = config.chain_storage;
-        status.chain_steps = 0;
         self.direction_scale = config.direction_scale;
-        for (index, walker) in status.walkers.iter().enumerate() {
-            status
-                .log_density
-                .push(transformed.log_density(walker, args)?);
-            status.evals.record_f();
-            status.chain[index].push(transformed.to_external(walker));
-        }
-        status.message.initialize();
-        Ok(())
+        status.initialize_walkers(&transformed, args, &init.walkers, config.chain_storage)
     }
 
     fn step(

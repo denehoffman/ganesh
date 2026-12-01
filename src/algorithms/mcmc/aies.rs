@@ -55,6 +55,38 @@ where
     T: RandomScalar,
     B: LinearAlgebra<T>,
 {
+    pub(crate) fn initialize_walkers<P, U, E>(
+        &mut self,
+        problem: &TransformedProblem<'_, P, T, B>,
+        args: &U,
+        walkers: &[Vector<T, B>],
+        storage: ChainStorageMode,
+    ) -> Result<(), E>
+    where
+        P: LogDensity<T, B, U, E>,
+    {
+        self.walkers = walkers
+            .iter()
+            .map(|walker| problem.to_internal(walker))
+            .collect();
+        self.log_density.clear();
+        self.chain = vec![Vec::new(); walkers.len()];
+        self.chain_storage = storage;
+        self.chain_steps = 0;
+        for (index, walker) in self.walkers.iter().enumerate() {
+            let Some(density) = problem.try_log_density(walker, args)? else {
+                self.message
+                    .fail_with_message("transform does not support sampling densities");
+                return Ok(());
+            };
+            self.log_density.push(density);
+            self.evals.record_f();
+            self.chain[index].push(problem.to_external(walker));
+        }
+        self.message.initialize();
+        Ok(())
+    }
+
     pub(crate) fn retain_walkers(&mut self, external: Vec<Vector<T, B>>) {
         let retain = match self.chain_storage {
             ChainStorageMode::Full | ChainStorageMode::Rolling { .. } => true,
@@ -255,7 +287,9 @@ where
         self
     }
 
-    /// Configure a coordinate transform.
+    /// Configure a sampling transform for a density in external coordinates.
+    ///
+    /// The sampler applies [`Transform::log_abs_det_jacobian`] before acceptance.
     pub fn with_transform<X>(mut self, transform: X) -> Self
     where
         X: Transform<T, B> + 'static,
@@ -386,24 +420,7 @@ where
             return Ok(());
         }
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        status.walkers = init
-            .walkers
-            .iter()
-            .map(|walker| transformed.to_internal(walker))
-            .collect();
-        status.log_density.clear();
-        status.chain = vec![Vec::new(); init.walkers.len()];
-        status.chain_storage = config.chain_storage;
-        status.chain_steps = 0;
-        for (index, walker) in status.walkers.iter().enumerate() {
-            status
-                .log_density
-                .push(transformed.log_density(walker, args)?);
-            status.evals.record_f();
-            status.chain[index].push(transformed.to_external(walker));
-        }
-        status.message.initialize();
-        Ok(())
+        status.initialize_walkers(&transformed, args, &init.walkers, config.chain_storage)
     }
 
     fn step(
