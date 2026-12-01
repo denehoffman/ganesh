@@ -44,16 +44,26 @@ pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
     {
         let (mut status, mut current_step) = self.restore(checkpoint, &config);
         let mut cbs: Callbacks<Self, P, S, U, E, Self::Config> = callbacks.into();
-        loop {
-            self.step(current_step, problem, &mut status, args, &config)?;
+        if status.check_invariants().is_continue() {
+            loop {
+                self.step(current_step, problem, &mut status, args, &config)?;
 
-            if cbs
-                .check_for_termination(current_step, self, problem, &mut status, args, &config)
-                .is_break()
-            {
-                break;
+                if status.check_invariants().is_break()
+                    || cbs
+                        .check_for_termination(
+                            current_step,
+                            self,
+                            problem,
+                            &mut status,
+                            args,
+                            &config,
+                        )
+                        .is_break()
+                {
+                    break;
+                }
+                current_step += 1;
             }
-            current_step += 1;
         }
         self.postprocessing(problem, &mut status, args, &config)?;
         self.summarize(current_step, problem, &status, args, &init, &config)
