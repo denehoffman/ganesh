@@ -77,6 +77,16 @@ impl Transform<f64, NalgebraProvider> for PositiveDefinite {
         jacobian
     }
 
+    fn log_abs_det_jacobian(&self, z: &Vector) -> Option<f64> {
+        // The positive Cholesky diagonal selects a unique sampling chart.
+        let (l00, l11) = (z.get(2), z.get(4));
+        if l00 <= 0.0 || l11 <= 0.0 {
+            Some(f64::NEG_INFINITY)
+        } else {
+            Some(2.0_f64.mul_add(l00.ln(), 4.0_f64.ln() + l11.ln()))
+        }
+    }
+
     fn to_external_component_hessian(&self, component: usize, _: &Vector) -> Matrix {
         let mut hessian = Matrix::zeros(5, 5);
         match component {

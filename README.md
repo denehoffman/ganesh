@@ -272,6 +272,19 @@ these bounds while these other libraries use linear approximations.
 
 Transforms can be composed in application order with [`Transform::then`](https://docs.rs/ganesh/latest/ganesh/traits/trait.Transform.html#method.then). For example, a scaling transform can be followed by periodic canonicalization and then a bounds transform.
 
+### Sampling with transforms
+
+AIES and ESS take a `LogDensity` defined with respect to the external coordinates.
+They sample in internal coordinates by adding the log absolute Jacobian determinant
+of the transform and report draws in external coordinates. Remove any Jacobian
+correction previously added by the density callback.
+
+`Bounds`, `ScaleTransform`, and `IdentityTransform` supply this correction. A
+chain supports sampling when each stage supplies its own correction. Custom
+Rust transforms can implement `Transform::log_abs_det_jacobian` for a one-to-one
+sampling chart and return negative infinity outside its domain. AIES and ESS
+report a failed run when the transform cannot supply a sampling density.
+
 ### Periodic parameters
 
 [`PeriodicTransform`](https://docs.rs/ganesh/latest/ganesh/traits/struct.PeriodicTransform.html)
@@ -284,8 +297,8 @@ x_\text{ext} = a + (x_\text{int} - a) \mathbin{\operatorname{rem\_euclid}} (b-a)
 
 Away from the displayed seam, the transform has an identity Jacobian and zero component Hessians.
 The objective must be genuinely periodic: its value and derivatives must agree across the seam.
-This repeated unbounded lift is intended for minimization, not MCMC; using it as a sampling
-transform repeats the target density infinitely and therefore produces an improper internal target.
+AIES and ESS reject this transform because its repeated unbounded lift produces an improper
+internal density.
 
 ## Future Plans
 
