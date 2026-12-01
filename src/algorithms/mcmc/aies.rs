@@ -1,6 +1,6 @@
 //! Scalar- and linear-algebra-generic affine-invariant ensemble sampling.
 
-use crate::algorithms::mcmc::ChainStorageMode;
+use crate::algorithms::mcmc::{centered_walkers, ensemble_groups, ChainStorageMode};
 use crate::core::{
     utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary,
     NalgebraProvider, RandomScalar, Vector,
@@ -85,7 +85,7 @@ pub enum AIESMove<T: RandomScalar = f64> {
         /// Stretch distribution scale, greater than one.
         scale: T,
     },
-    /// Goodman–Weare ensemble walk move.
+    /// Goodman–Weare ensemble walk move. Requires at least three walkers.
     Walk,
 }
 
@@ -304,6 +304,9 @@ pub(crate) fn validate_walkers<T: RandomScalar, B: LinearAlgebra<T>>(
 }
 
 /// Scalar- and linear-algebra-generic affine-invariant ensemble sampler.
+///
+/// Each group proposes moves using only its current complementary walkers.
+/// For full-dimensional sampling, the initial walkers must affinely span the sampling space.
 #[derive(Clone, Debug)]
 pub struct AIES<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,
@@ -371,6 +374,17 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<(), E> {
+        if init.walkers.len() < 3
+            && config
+                .moves
+                .iter()
+                .any(|(proposal, weight)| matches!(proposal, AIESMove::Walk) && *weight > T::zero())
+        {
+            status
+                .message
+                .fail_with_message("AIES walk move requires at least three walkers");
+            return Ok(());
+        }
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         status.walkers = init
             .walkers
@@ -401,8 +415,7 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let snapshot = status.walkers.clone();
-        let dimension = snapshot[0].len();
+        let dimension = status.walkers[0].len();
         let selected_move = if config.moves.is_empty() {
             AIESMove::Stretch {
                 scale: config.stretch_scale,
@@ -410,60 +423,58 @@ where
         } else {
             self.choose_move(&config.moves)
         };
-        match selected_move {
-            AIESMove::Stretch { .. } => status.message.step_with_message("Stretch Move"),
-            AIESMove::Walk => status.message.step_with_message("Walk Move"),
-        }
-        for walker_index in 0..status.walkers.len() {
-            let (proposal, jacobian) = match selected_move {
-                AIESMove::Stretch { scale } => {
-                    let mut partner = self.rng.usize(0..snapshot.len());
-                    while partner == walker_index {
-                        partner = self.rng.usize(0..snapshot.len());
+        let (minimum_complement, message) = match selected_move {
+            AIESMove::Stretch { .. } => (1, "Stretch Move"),
+            AIESMove::Walk => (2, "Walk Move"),
+        };
+        for (active, complement) in
+            ensemble_groups(status.walkers.len(), minimum_complement, &mut self.rng)
+        {
+            let deviations: Vec<_> = if matches!(selected_move, AIESMove::Walk) {
+                centered_walkers(&status.walkers, &complement)
+            } else {
+                Vec::new()
+            };
+            for walker_index in active {
+                let walker = &status.walkers[walker_index];
+                let (proposal, jacobian) = match selected_move {
+                    AIESMove::Stretch { scale } => {
+                        let partner =
+                            &status.walkers[complement[self.rng.usize(0..complement.len())]];
+                        let z = self.stretch(scale);
+                        (
+                            partner.add_scaled(&walker.sub(partner), z),
+                            T::literal(dimension.saturating_sub(1) as f64) * z.ln(),
+                        )
                     }
-                    let z = self.stretch(scale);
-                    (
-                        snapshot[partner]
-                            .add_scaled(&snapshot[walker_index].sub(&snapshot[partner]), z),
-                        T::literal(dimension.saturating_sub(1) as f64) * z.ln(),
-                    )
+                    AIESMove::Walk => {
+                        let displacement =
+                            deviations
+                                .iter()
+                                .fold(Vector::zeros(dimension), |sum, deviation| {
+                                    sum.add_scaled(deviation, sample_standard_normal(&mut self.rng))
+                                });
+                        (walker.add(&displacement), T::zero())
+                    }
+                };
+                let proposal_log_density = transformed.log_density(&proposal, args)?;
+                status.evals.record_f();
+                let log_acceptance =
+                    jacobian + proposal_log_density - status.log_density[walker_index];
+                let log_uniform = {
+                    let mut uniform = T::random_unit(&mut self.rng);
+                    while uniform <= T::zero() {
+                        uniform = T::random_unit(&mut self.rng);
+                    }
+                    uniform.ln()
+                };
+                if log_uniform < log_acceptance {
+                    status.walkers[walker_index] = proposal;
+                    status.log_density[walker_index] = proposal_log_density;
                 }
-                AIESMove::Walk => {
-                    let count = snapshot.len().saturating_sub(1);
-                    let mean = snapshot
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| *index != walker_index)
-                        .fold(Vector::zeros(dimension), |sum, (_, walker)| sum.add(walker))
-                        .scale(T::one() / T::literal(count as f64));
-                    let displacement = snapshot
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| *index != walker_index)
-                        .fold(Vector::zeros(dimension), |sum, (_, walker)| {
-                            sum.add_scaled(
-                                &walker.sub(&mean),
-                                sample_standard_normal(&mut self.rng),
-                            )
-                        });
-                    (snapshot[walker_index].add(&displacement), T::zero())
-                }
-            };
-            let proposal_log_density = transformed.log_density(&proposal, args)?;
-            status.evals.record_f();
-            let log_acceptance = jacobian + proposal_log_density - status.log_density[walker_index];
-            let log_uniform = {
-                let mut uniform = T::random_unit(&mut self.rng);
-                while uniform <= T::zero() {
-                    uniform = T::random_unit(&mut self.rng);
-                }
-                uniform.ln()
-            };
-            if log_uniform < log_acceptance {
-                status.walkers[walker_index] = proposal;
-                status.log_density[walker_index] = proposal_log_density;
             }
         }
+        status.message.step_with_message(message);
         status.chain_steps += 1;
         let external = status
             .walkers
@@ -587,5 +598,18 @@ mod tests {
     fn aies_initialization_reports_invalid_ensembles() {
         assert!(AIESInit::<f64>::new(vec![[0.0].into()]).is_err());
         assert!(AIESInit::<f64>::new(vec![[0.0].into(), [0.0, 1.0].into()]).is_err());
+    }
+
+    #[test]
+    fn aies_walk_requires_two_complementary_walkers() {
+        let init = AIESInit::new(vec![[0.0].into(), [1.0].into()]).unwrap();
+        let config = AIESConfig::default()
+            .with_moves([AIESMove::walk(1.0)])
+            .unwrap();
+        let result = AIES::<f64>::new(Some(42))
+            .process_with_default_callbacks(&StandardNormal, &(), init, config)
+            .unwrap();
+        assert!(matches!(result.message.status_type, StatusType::Failed));
+        assert_eq!(result.evals.f(), 0);
     }
 }
