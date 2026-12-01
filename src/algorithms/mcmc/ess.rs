@@ -429,7 +429,7 @@ impl<T: RandomScalar> ESSMove<T> {
 pub struct ESSConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// Initial one-dimensional slice bracket width.
     bracket_width: T,
-    /// Maximum bracket-shrink evaluations per walker and ensemble step.
+    /// Per-walker limits on bracket expansions and shrink evaluations.
     max_shrink_steps: usize,
     /// Weighted direction-move mixture; an empty list uses a differential move.
     moves: Vec<(ESSMove<T>, T)>,
@@ -491,7 +491,9 @@ where
         Ok(self)
     }
 
-    /// Set the maximum bracket expansion and contraction evaluations.
+    /// Limit bracket expansions and shrink evaluations per walker in each ensemble step.
+    /// If a walker uses its shrink evaluations without finding a point in its slice,
+    /// the run stops with a failed status and discards that ensemble step.
     pub fn with_max_shrink_steps(mut self, steps: usize) -> crate::error::GaneshResult<Self> {
         if steps == 0 {
             return Err(crate::error::GaneshError::ConfigError(
@@ -507,7 +509,8 @@ where
         self.with_adaptive_steps(steps)
     }
 
-    /// Set the maximum expansion and contraction count.
+    /// Limit bracket expansions and shrink evaluations per walker in each ensemble step.
+    /// A zero limit permits no shrink evaluations and stops the run at the first step.
     pub const fn with_max_steps(mut self, steps: usize) -> Self {
         self.max_shrink_steps = steps;
         self
@@ -699,7 +702,9 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let snapshot = status.walkers.clone();
+        let snapshot = &status.walkers;
+        let mut next_walkers = Vec::with_capacity(snapshot.len());
+        let mut next_log_density = Vec::with_capacity(snapshot.len());
         let selected_move = self.choose_move(&config.moves);
         let global_model = if let ESSMove::Global { components, .. } = selected_move {
             let rows = snapshot.len();
@@ -717,7 +722,7 @@ where
         };
         let mut expansion_steps = 0usize;
         let mut contraction_steps = 0usize;
-        for walker_index in 0..snapshot.len() {
+        'walkers: for walker_index in 0..snapshot.len() {
             let complement: Vec<usize> = (0..snapshot.len())
                 .filter(|index| *index != walker_index)
                 .collect();
@@ -806,7 +811,8 @@ where
             let offset = T::random_unit(&mut self.rng);
             let mut left = -offset * config.bracket_width;
             let mut right = left + config.bracket_width;
-            while expansion_steps < config.max_shrink_steps {
+            let mut walker_expansions = 0;
+            while walker_expansions < config.max_shrink_steps {
                 let proposal = snapshot[walker_index].add_scaled(&direction, left);
                 let density = transformed.log_density(&proposal, args)?;
                 status.evals.record_f();
@@ -814,9 +820,9 @@ where
                     break;
                 }
                 left = left - config.bracket_width;
-                expansion_steps += 1;
+                walker_expansions += 1;
             }
-            while expansion_steps < config.max_shrink_steps {
+            while walker_expansions < config.max_shrink_steps {
                 let proposal = snapshot[walker_index].add_scaled(&direction, right);
                 let density = transformed.log_density(&proposal, args)?;
                 status.evals.record_f();
@@ -824,17 +830,18 @@ where
                     break;
                 }
                 right = right + config.bracket_width;
-                expansion_steps += 1;
+                walker_expansions += 1;
             }
-            let coordinate = loop {
+            expansion_steps += walker_expansions;
+            for _ in 0..config.max_shrink_steps {
                 let coordinate = left + (right - left) * T::random_unit(&mut self.rng);
                 let proposal = snapshot[walker_index].add_scaled(&direction, coordinate);
                 let proposal_log_density = transformed.log_density(&proposal, args)?;
                 status.evals.record_f();
-                if proposal_log_density > slice_level
-                    || contraction_steps >= config.max_shrink_steps
-                {
-                    break coordinate;
+                if proposal_log_density > slice_level {
+                    next_walkers.push(proposal);
+                    next_log_density.push(proposal_log_density);
+                    continue 'walkers;
                 }
                 if coordinate < T::zero() {
                     left = coordinate;
@@ -842,13 +849,14 @@ where
                     right = coordinate;
                 }
                 contraction_steps += 1;
-            };
-            let proposal = snapshot[walker_index].add_scaled(&direction, coordinate);
-            let proposal_log_density = transformed.log_density(&proposal, args)?;
-            status.evals.record_f();
-            status.walkers[walker_index] = proposal;
-            status.log_density[walker_index] = proposal_log_density;
+            }
+            status
+                .message
+                .fail_with_message("ESS slice shrink limit reached");
+            return Ok(());
         }
+        status.walkers = next_walkers;
+        status.log_density = next_log_density;
         if current_step <= config.adaptive_steps {
             let total = expansion_steps + contraction_steps;
             if total > 0 {
@@ -918,6 +926,7 @@ where
 mod tests {
     use super::*;
     use crate::core::MaxSteps;
+    use crate::traits::StatusType;
     use std::convert::Infallible;
 
     struct StandardNormal;
@@ -930,6 +939,91 @@ mod tests {
         fn log_density(&self, x: &Vector<T, B>, _: &()) -> Result<T, Infallible> {
             Ok(-T::literal(0.5) * x.dot(x))
         }
+    }
+
+    struct UniformPockets([(f64, f64); 3]);
+
+    impl LogDensity for UniformPockets {
+        fn log_density(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
+            let x = x.get(0);
+            let inside = self
+                .0
+                .iter()
+                .any(|(center, radius)| (x - center).abs() < *radius);
+            Ok(if inside { 0.0 } else { f64::NEG_INFINITY })
+        }
+    }
+
+    #[test]
+    fn ess_shrink_limit_stops_without_retaining_out_of_slice_proposals() {
+        let walkers = vec![[-1.0].into(), [0.0].into(), [1.0].into()];
+        let result = ESS::<f64>::new(Some(42))
+            .process(
+                &UniformPockets([-1.0, 0.0, 1.0].map(|center| (center, 1e-6))),
+                &(),
+                ESSInit::new(walkers.clone()).unwrap(),
+                ESSConfig::default().with_max_shrink_steps(1).unwrap(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+        assert_eq!(
+            result.chain,
+            walkers
+                .into_iter()
+                .map(|walker| vec![walker])
+                .collect::<Vec<_>>()
+        );
+        assert!(matches!(result.message.status_type, StatusType::Failed));
+        assert_eq!(
+            result.message.text(),
+            Some("ESS slice shrink limit reached")
+        );
+        assert_eq!(result.evals.f(), 6);
+    }
+
+    #[test]
+    fn ess_shrink_limit_discards_an_earlier_walkers_move() {
+        let walkers = vec![[-100.0].into(), [0.0].into(), [1.0].into()];
+        let problem = UniformPockets([(-100.0, 3.0), (0.0, 1e-6), (1.0, 1e-6)]);
+        let config = ESSConfig::default()
+            .with_max_shrink_steps(1)
+            .unwrap()
+            .with_adaptive_steps(5);
+        let init = ESSInit::new(walkers.clone()).unwrap();
+        let mut sampler = ESS::<f64>::new(Some(42));
+        let mut status = EnsembleStatus::default();
+        sampler
+            .initialize(&problem, &mut status, &(), &init, &config)
+            .unwrap();
+        sampler
+            .step(0, &problem, &mut status, &(), &config)
+            .unwrap();
+
+        assert!(matches!(status.message.status_type, StatusType::Failed));
+        // Three initial evaluations, two for the first walker, and three for the second.
+        assert_eq!(status.evals.f(), 8);
+        assert_eq!(status.walkers, walkers);
+        assert_eq!(status.log_density, vec![0.0; 3]);
+        assert_eq!(status.chain_steps, 0);
+        assert_eq!(sampler.direction_scale, 1.0);
+    }
+
+    #[test]
+    fn ess_uses_each_walkers_expansion_budget_and_reuses_accepted_density() {
+        let walkers = vec![[-1.0].into(), [0.0].into(), [1.0].into()];
+        let result = ESS::<f64>::new(Some(42))
+            .process(
+                &UniformPockets([(0.0, 100.0); 3]),
+                &(),
+                ESSInit::new(walkers).unwrap(),
+                ESSConfig::default().with_max_shrink_steps(1).unwrap(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+        assert!(result.message.success());
+        assert_eq!(result.dimension, (3, 2, 1));
+        // Each walker is evaluated at initialization, once for expansion, and once for acceptance.
+        assert_eq!(result.evals.f(), 9);
     }
 
     #[test]
