@@ -3,88 +3,125 @@ use nalgebra::Complex;
 use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 
-/// Calculate the integrated autocorrelation time for each parameter according to Karamanis &
-/// Beutler[^Karamanis]
+/// Estimate integrated autocorrelation time per parameter, in retained steps.
 ///
-/// `samples` should have the shape `(n_walkers, n_steps, n_parameters)`.
+/// Each walker is centered and autocorrelated separately. The normalized
+/// autocorrelation functions are averaged before applying the Sokal window
+/// (default `c = 7`). Walkers must have equal trace lengths and dimensions.
+/// Empty or malformed traces yield an empty vector. Unavailable estimates
+/// for a parameter, including constant or nonfinite traces, are NaN.
 ///
-/// `c` is an optional window size (`7.0` if [`None`] provided), see Sokal[^Sokal].
-///
-/// This is a standalone function that can be used to bypass the ensemble types and calculate IATs
-/// for custom inputs.
-///
-/// [^Karamanis]: Karamanis, M., & Beutler, F. (2020). Ensemble slice sampling: Parallel, black-box and gradient-free inference for correlated & multimodal distributions. arXiv Preprint arXiv: 2002.06212.
-/// [^Sokal]: Sokal, A. (1997). Monte Carlo Methods in Statistical Mechanics: Foundations and New Algorithms. In C. DeWitt-Morette, P. Cartier, & A. Folacci (Eds.), Functional Integration: Basics and Applications (pp. 131–192). doi:10.1007/978-1-4899-0319-8_6
+/// See the [emcee autocorrelation analysis](https://emcee.readthedocs.io/en/stable/tutorials/autocorr/).
 pub fn integrated_autocorrelation_times(
     samples: Vec<Vec<DVector<Float>>>,
     c: Option<Float>,
 ) -> DVector<Float> {
+    autocorrelation_times(&samples, c)
+}
+
+fn chain_shape(chains: &[Vec<DVector<Float>>]) -> Option<(usize, usize)> {
+    let first = chains.first()?;
+    let steps = first.len();
+    let parameters = first.first()?.len();
+    chains
+        .iter()
+        .all(|walker| {
+            walker.len() == steps && walker.iter().all(|sample| sample.len() == parameters)
+        })
+        .then_some((steps, parameters))
+}
+
+fn finite_scale(mut values: impl Iterator<Item = Float>) -> Option<Float> {
+    values.try_fold(0.0, |scale: Float, value| {
+        value.is_finite().then(|| scale.max(value.abs()))
+    })
+}
+
+fn autocorrelation_times(chains: &[Vec<DVector<Float>>], c: Option<Float>) -> DVector<Float> {
+    let Some((steps, parameters)) = chain_shape(chains) else {
+        return DVector::zeros(0);
+    };
     let c = c.unwrap_or(7.0);
-    let n_parameters = samples[0][0].len();
-    let samples: Vec<DVector<Float>> = samples.into_iter().flatten().collect();
-    let mut n = 1usize;
-    while n < samples.len() {
-        n <<= 1;
+    if steps < 4 || !c.is_finite() || c <= 0.0 {
+        return DVector::from_element(parameters, Float::NAN);
     }
+    let Some(fft_len) = steps
+        .checked_next_power_of_two()
+        .and_then(|n| n.checked_mul(2))
+    else {
+        return DVector::from_element(parameters, Float::NAN);
+    };
+
     let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft_forward(2 * n);
-    let ifft = planner.plan_fft_inverse(2 * n);
+    let fft = planner.plan_fft_forward(fft_len);
+    let ifft = planner.plan_fft_inverse(fft_len);
+    let zero = Complex::new(0.0, 0.0);
+    let mut input = vec![zero; fft_len];
+    let mut scratch = vec![
+        zero;
+        fft.get_inplace_scratch_len()
+            .max(ifft.get_inplace_scratch_len())
+    ];
+    let mut acf = vec![0.0; steps - 1];
     DVector::from_iterator(
-        n_parameters,
-        (0..n_parameters).map(|i_parameter| {
-            let x: Vec<Float> = samples.iter().map(|sample| sample[i_parameter]).collect();
-            let mean = x.iter().sum::<Float>() / x.len() as Float;
-            let mut input: Vec<Complex<Float>> =
-                x.iter().map(|&val| Complex::new(val - mean, 0.0)).collect();
-            input.resize(2 * n, Complex::new(0.0, 0.0));
+        parameters,
+        (0..parameters).map(|parameter| {
+            acf.fill(0.0);
+            for walker in chains {
+                let values = || walker.iter().map(|sample| sample[parameter]);
+                let first = walker[0][parameter];
+                if values().all(|value| value == first) {
+                    return Float::NAN;
+                }
+                let Some(scale) = finite_scale(values()) else {
+                    return Float::NAN;
+                };
+                let mean = values().map(|value| value / scale).sum::<Float>() / steps as Float;
+                for (slot, value) in input.iter_mut().zip(values()) {
+                    *slot = Complex::new(value / scale - mean, 0.0);
+                }
+                input[steps..].fill(zero);
+                fft.process_with_scratch(&mut input, &mut scratch);
+                for frequency in &mut input {
+                    *frequency = Complex::new(frequency.norm_sqr(), 0.0);
+                }
+                ifft.process_with_scratch(&mut input, &mut scratch);
 
-            fft.process(&mut input);
-
-            for val in &mut input {
-                *val *= val.conj();
+                let variance = input[0].re;
+                if !variance.is_finite() || variance <= 0.0 {
+                    return Float::NAN;
+                }
+                for (sum, covariance) in acf.iter_mut().zip(&input[1..steps]) {
+                    *sum += covariance.re / variance;
+                }
             }
-
-            ifft.process(&mut input);
-
-            let mut acf: Vec<Float> = input
-                .iter()
-                .take(x.len())
-                .map(|value| value.re / (4.0 * n as Float))
-                .collect();
-
-            if !acf.is_empty() && acf[0] != 0.0 {
-                let norm_factor = acf[0];
-                acf.iter_mut().for_each(|value| *value /= norm_factor);
+            let mut tau = 1.0;
+            let weight = 2.0 / chains.len() as Float;
+            // The last lag forces the cumulative sum of a centered series to zero.
+            for (index, &sum) in acf[..acf.len() - 1].iter().enumerate() {
+                tau = weight.mul_add(sum, tau);
+                if !tau.is_finite() || tau <= 0.0 {
+                    return Float::NAN;
+                }
+                if (index + 1) as Float >= c * tau {
+                    return tau;
+                }
             }
-
-            let taus: Vec<Float> = acf
-                .iter()
-                .scan(0.0, |acc, &value| {
-                    *acc += value;
-                    Some(*acc)
-                })
-                .map(|value| Float::mul_add(2.0, value, -1.0))
-                .collect();
-            let ind = taus
-                .iter()
-                .enumerate()
-                .position(|(idx, &tau)| (idx as Float) >= c * tau)
-                .unwrap_or(taus.len() - 1);
-            taus[ind]
+            Float::NAN
         }),
     )
 }
 
 /// Diagnostics computed from retained MCMC chains.
-///
-/// Split-`R-hat` follows the modern recommendation in Vehtari et al.[^Vehtari].
-///
-/// [^Vehtari]: Vehtari, A., Gelman, A., Simpson, D., Carpenter, B., & Bürkner, P.-C. (2021). Rank-normalization, folding, and localization: An improved R-hat for assessing convergence of MCMC. Bayesian Analysis, 16(2), 667-718. <https://doi.org/10.1214/20-BA1221>
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MCMCDiagnostics {
-    /// Split-`R-hat` for each parameter.
+    /// Classical split-`R-hat` for each parameter, floored at one.
+    /// Interpret as a convergence diagnostic for independent chains.
+    /// Unavailable estimates are NaN. Separated constant chains yield infinity.
     pub r_hat: DVector<Float>,
-    /// Effective sample size estimate for each parameter.
+    /// Retained draw count divided by the average within-walker autocorrelation time.
+    /// This estimate does not account for dependence between walkers. An
+    /// unavailable autocorrelation time yields NaN.
     pub ess: DVector<Float>,
     /// Acceptance rate inferred from retained transitions for each walker.
     pub acceptance_rates: DVector<Float>,
@@ -92,86 +129,72 @@ pub struct MCMCDiagnostics {
     pub mean_acceptance_rate: Float,
 }
 
-fn split_chains(chains: &[Vec<DVector<Float>>]) -> Vec<Vec<DVector<Float>>> {
-    let mut split = Vec::new();
-    for chain in chains {
-        let half = chain.len() / 2;
-        if half >= 2 {
-            split.push(chain[..half].to_vec());
-            split.push(chain[chain.len() - half..].to_vec());
-        } else if chain.len() >= 2 {
-            split.push(chain.clone());
-        }
-    }
-    split
-}
-
-fn sample_variance(values: &[Float]) -> Float {
-    if values.len() <= 1 {
-        return 0.0;
+fn mean_and_variance(values: &[Float]) -> (Float, Float) {
+    let first = values[0];
+    if values.iter().all(|&value| value == first) {
+        return (first, 0.0);
     }
     let mean = values.iter().sum::<Float>() / values.len() as Float;
-    values
+    let variance = values
         .iter()
         .map(|value| (value - mean).powi(2))
         .sum::<Float>()
-        / (values.len() - 1) as Float
+        / (values.len() - 1) as Float;
+    (mean, variance)
 }
 
 pub(crate) fn split_r_hat(chains: &[Vec<DVector<Float>>]) -> DVector<Float> {
-    let split = split_chains(chains);
-    if split.is_empty() || split[0].is_empty() {
+    let Some((steps, parameters)) = chain_shape(chains) else {
         return DVector::zeros(0);
+    };
+    let half = steps / 2;
+    if half < 2 {
+        return DVector::from_element(parameters, Float::NAN);
     }
-    let n_chains = split.len();
-    let n_samples = split[0].len();
-    let n_params = split[0][0].len();
-
+    let halves = || {
+        chains
+            .iter()
+            .flat_map(|chain| [&chain[..half], &chain[steps - half..]])
+    };
+    let mut means = Vec::with_capacity(2 * chains.len());
+    let mut values = Vec::with_capacity(half);
     DVector::from_iterator(
-        n_params,
-        (0..n_params).map(|param| {
-            let means: Vec<Float> = split
-                .iter()
-                .map(|chain| {
-                    chain.iter().map(|sample| sample[param]).sum::<Float>() / n_samples as Float
-                })
-                .collect();
-            let variances: Vec<Float> = split
-                .iter()
-                .map(|chain| {
-                    let vals: Vec<Float> = chain.iter().map(|sample| sample[param]).collect();
-                    sample_variance(&vals)
-                })
-                .collect();
-            let w = variances.iter().sum::<Float>() / n_chains as Float;
-            let b = if n_chains > 1 {
-                n_samples as Float * sample_variance(&means)
-            } else {
-                0.0
+        parameters,
+        (0..parameters).map(|parameter| {
+            let Some(scale) = finite_scale(halves().flatten().map(|sample| sample[parameter]))
+            else {
+                return Float::NAN;
             };
-            if w <= Float::EPSILON {
-                1.0
-            } else {
-                let var_hat = ((n_samples - 1) as Float / n_samples as Float)
-                    .mul_add(w, b / n_samples as Float);
-                (var_hat / w).sqrt().max(1.0)
+            if scale == 0.0 {
+                return Float::NAN;
             }
+            means.clear();
+            let mut variances = 0.0;
+            for chain in halves() {
+                values.clear();
+                values.extend(chain.iter().map(|sample| sample[parameter] / scale));
+                let (mean, variance) = mean_and_variance(&values);
+                means.push(mean);
+                variances += variance;
+            }
+            let within = variances / means.len() as Float;
+            let (_, between_means) = mean_and_variance(&means);
+            if within == 0.0 {
+                return if between_means == 0.0 {
+                    Float::NAN
+                } else {
+                    Float::INFINITY
+                };
+            }
+            let var_hat = ((half - 1) as Float / half as Float).mul_add(within, between_means);
+            (var_hat / within).sqrt().max(1.0)
         }),
     )
 }
 
 pub(crate) fn effective_sample_size(chains: &[Vec<DVector<Float>>]) -> DVector<Float> {
-    if chains.is_empty() || chains[0].is_empty() {
-        return DVector::zeros(0);
-    }
     let total_samples = chains.iter().map(Vec::len).sum::<usize>() as Float;
-    integrated_autocorrelation_times(chains.to_vec(), None).map(|tau| {
-        if !tau.is_finite() || tau <= 0.0 {
-            total_samples
-        } else {
-            total_samples / tau
-        }
-    })
+    autocorrelation_times(chains, None).map(|tau| total_samples / tau)
 }
 
 pub(crate) fn acceptance_rates(chains: &[Vec<DVector<Float>>]) -> DVector<Float> {
@@ -205,6 +228,7 @@ pub(crate) fn diagnostics_from_chain(chains: &[Vec<DVector<Float>>]) -> MCMCDiag
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::utils::sample_standard_normal;
     use nalgebra::dvector;
 
     #[test]
@@ -219,6 +243,40 @@ mod tests {
     }
 
     #[test]
+    fn stuck_chains_do_not_report_convergence_or_nominal_ess() {
+        let same = vec![vec![dvector![0.0]; 32]; 2];
+        let separated = vec![vec![dvector![0.0]; 32], vec![dvector![10.0]; 32]];
+        assert!(split_r_hat(&same)[0].is_nan());
+        assert_eq!(split_r_hat(&separated)[0], Float::INFINITY);
+        assert!(effective_sample_size(&same)[0].is_nan());
+        assert!(effective_sample_size(&separated)[0].is_nan());
+    }
+
+    #[test]
+    fn empty_and_nonrectangular_inputs_have_no_iat_estimates() {
+        assert!(integrated_autocorrelation_times(Vec::new(), None).is_empty());
+        assert!(integrated_autocorrelation_times(vec![vec![]], None).is_empty());
+        let ragged = vec![vec![dvector![0.0]; 8], vec![dvector![1.0, 2.0]; 8]];
+        assert!(integrated_autocorrelation_times(ragged, None).is_empty());
+    }
+
+    #[test]
+    fn iat_centers_each_walker_without_mixing_chain_boundaries() {
+        let first: Vec<_> = (0..128).map(|i| dvector![Float::from(i % 32)]).collect();
+        let second = first
+            .iter()
+            .map(|value| dvector![value[0] + 1_000.0])
+            .collect();
+        let single = integrated_autocorrelation_times(vec![first.clone()], Some(2.0));
+        let ensemble = integrated_autocorrelation_times(vec![first, second], Some(2.0));
+        assert!(single[0].is_finite() && single[0] > 0.0);
+        assert!(
+            (ensemble[0] - single[0]).abs() < 1e-10,
+            "{ensemble} != {single}"
+        );
+    }
+
+    #[test]
     fn test_acceptance_rates_detect_repeated_samples() {
         let chains = vec![
             vec![dvector![0.0], dvector![0.0], dvector![1.0], dvector![1.0]],
@@ -230,13 +288,49 @@ mod tests {
     }
 
     #[test]
-    fn test_effective_sample_size_is_positive() {
+    fn alternating_draws_without_a_positive_window_have_no_estimate() {
         let chains = vec![
             vec![dvector![0.0], dvector![1.0], dvector![0.0], dvector![1.0]],
             vec![dvector![1.0], dvector![0.0], dvector![1.0], dvector![0.0]],
         ];
-        let ess = effective_sample_size(&chains);
-        assert_eq!(ess.len(), 1);
-        assert!(ess[0] > 0.0);
+        assert!(effective_sample_size(&chains)[0].is_nan());
+    }
+
+    #[test]
+    fn autocorrelation_and_ess_match_a_seeded_ar1_reference() {
+        let mut rng = fastrand::Rng::with_seed(182);
+        let phi = 0.6_f64;
+        let steps = 8192;
+        let chains = (0..4)
+            .map(|_| {
+                let mut previous = 0.0;
+                (0..steps)
+                    .map(|_| {
+                        previous = phi.mul_add(previous, sample_standard_normal(&mut rng));
+                        dvector![previous]
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let expected_tau = (1.0 + phi) / (1.0 - phi);
+        let tau = autocorrelation_times(&chains, None)[0];
+        let ess = effective_sample_size(&chains)[0];
+        assert!((tau - expected_tau).abs() < 0.5, "tau {tau}");
+        assert!(ess.mul_add(tau, -Float::from(4 * steps)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nonfinite_samples_only_invalidate_the_affected_parameter() {
+        let chain = (0..128)
+            .map(|index| {
+                dvector![
+                    if index == 0 { Float::NAN } else { 1.0 },
+                    Float::from(index % 32)
+                ]
+            })
+            .collect();
+        let taus = integrated_autocorrelation_times(vec![chain], Some(2.0));
+        assert!(taus[0].is_nan());
+        assert!(taus[1].is_finite());
     }
 }
