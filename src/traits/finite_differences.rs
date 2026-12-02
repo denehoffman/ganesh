@@ -173,6 +173,10 @@ where
             _ => false,
         }
     }
+
+    fn exhausted_evaluation_limit(&self, error: &GaneshError<E>) -> Option<usize> {
+        error.exhausted_evaluation_limit(|error| self.problem.exhausted_evaluation_limit(error))
+    }
 }
 
 impl<P, T, B, U, E> Gradient<T, B, U, GaneshError<E>> for BoundedFiniteDifferences<'_, P, T, B>

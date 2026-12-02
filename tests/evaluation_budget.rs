@@ -8,7 +8,7 @@ use ganesh::{
     },
     core::{Callbacks, EvaluationBudget, MaxSteps, Uncertainty, UncertaintyFailure},
     error::GaneshError,
-    traits::{Algorithm, BoundedFiniteDifferences, CostFunction, Gradient, LogDensity},
+    traits::{Algorithm, BoundedFiniteDifferences, CostFunction, Gradient, LogDensity, StopReason},
     NalgebraProvider, Vector,
 };
 
@@ -89,22 +89,23 @@ fn a_shared_budget_reserves_calls_across_workers() {
 }
 
 #[test]
-fn optimizer_checks_the_limit_inside_a_population_generation() {
+fn optimizer_reports_the_limit_inside_a_population_generation() {
     let budget = EvaluationBudget::new(6);
     let problem = CountedQuadratic::default();
-    let result = DifferentialEvolution::<f64>::default().process(
-        &budget.value_only(&problem),
-        &(),
-        [2.0],
-        DifferentialEvolutionConfig::default()
-            .with_population_size(4)
-            .unwrap(),
-        Callbacks::empty().with_terminator(MaxSteps(1)),
-    );
-    assert!(matches!(
-        result,
-        Err(GaneshError::EvaluationLimit { limit: 6 })
-    ));
+    let fit = DifferentialEvolution::<f64>::default()
+        .process(
+            &budget.value_only(&problem),
+            &(),
+            [2.0],
+            DifferentialEvolutionConfig::default()
+                .with_population_size(4)
+                .unwrap(),
+            Callbacks::empty().with_terminator(MaxSteps(1)),
+        )
+        .unwrap();
+    assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+    assert_eq!(fit.message.completed_steps(), Some(0));
+    assert_eq!(fit.evals.f(), 6);
     assert_eq!(problem.0.get(), 6);
     assert_eq!(budget.attempted(), 6);
 }
@@ -158,10 +159,10 @@ fn bounded_finite_differences_charge_each_probe_to_the_same_budget() {
         LBFGSBConfig::default().with_bounds(bounds).unwrap(),
         Callbacks::empty().with_terminator(MaxSteps(1)),
     );
-    assert!(matches!(
-        result,
-        Err(GaneshError::EvaluationLimit { limit: 2 })
-    ));
+    let Err(error) = result else {
+        panic!("the third probe should exceed the budget");
+    };
+    assert_eq!(bounded.exhausted_evaluation_limit(&error), Some(2));
     assert_eq!(problem.0.get(), 2);
     assert_eq!(budget.attempted(), 2);
 }

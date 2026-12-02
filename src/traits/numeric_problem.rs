@@ -29,6 +29,12 @@ pub trait ScalarCostFunction<
     fn is_recoverable_trial_error(&self, _error: &E) -> bool {
         false
     }
+
+    /// Identify an exhausted evaluation budget and return its limit.
+    /// A solver may convert this error into a budget stop when it has a usable result.
+    fn exhausted_evaluation_limit(&self, _error: &E) -> Option<usize> {
+        None
+    }
 }
 
 /// A scalar- and linear-algebra-generic objective with derivatives.
