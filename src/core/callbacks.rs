@@ -1,4 +1,4 @@
-use crate::traits::{Algorithm, Observer, ProgressStatus, Status, Terminator};
+use crate::traits::{Algorithm, Observer, ProgressStatus, Status, StopReason, Terminator};
 use std::{
     fmt::{Debug, Write},
     ops::ControlFlow,
@@ -140,9 +140,9 @@ impl Default for MaxSteps {
 impl MaxSteps {
     fn check_completed_steps(&self, completed: usize, status: &mut impl Status) -> ControlFlow<()> {
         if completed >= self.0 {
-            status
-                .set_message()
-                .custom(format!("Maximum number of steps reached ({})", self.0));
+            let message = status.set_message();
+            message.custom(format!("Maximum number of steps reached ({})", self.0));
+            message.set_stop_reason(StopReason::StepLimit);
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
@@ -286,7 +286,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::{ProgressStatus, StatusMessage, StatusType};
+    use crate::traits::{ProgressStatus, StatusMessage};
     use serde::{Deserialize, Serialize};
     use std::{cell::RefCell, convert::Infallible, rc::Rc};
 
@@ -360,12 +360,7 @@ mod tests {
 
     #[test]
     fn progress_observer_formats_one_line_status() {
-        let mut status = DummyStatus {
-            message: StatusMessage {
-                status_type: StatusType::StepType,
-                text: Some("EXPAND".into()),
-            },
-        };
+        let mut status = DummyStatus::default();
         status.set_message().step_with_message("EXPAND");
         let mut line = String::new();
         write!(&mut line, "step={} ", 7).unwrap();

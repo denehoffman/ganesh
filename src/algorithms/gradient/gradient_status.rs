@@ -4,7 +4,7 @@ use crate::{
         Uncertainty, UncertaintyFailure, Vector,
     },
     error::GaneshError,
-    traits::{ProgressStatus, Status, StatusMessage, StatusType},
+    traits::{ProgressStatus, Status, StatusMessage, StatusType, StopReason},
 };
 use std::ops::ControlFlow;
 
@@ -70,6 +70,7 @@ where
         }
         if !self.fx.is_finite() {
             self.message.fail_with_message("f(x) is not finite");
+            self.message.set_stop_reason(StopReason::NumericalFailure);
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
@@ -91,6 +92,8 @@ where
     pub(crate) fn reject_initial_geometry(&mut self, init: &Vector<T, B>, error: GaneshError) {
         self.initialize(init.clone(), T::infinity());
         self.message.fail_with_message(error.to_string());
+        self.message
+            .set_stop_reason(StopReason::InvalidInitialization);
     }
 
     /// Update the current position and objective value.

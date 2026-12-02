@@ -147,6 +147,13 @@ The `ganesh` crate uses algorithm methods such as `Algorithm::process`,
 and `Algorithm::process_default` as the primary
 entrypoints for running optimizers and samplers.
 
+For a completed run, `result.message.stop_reason()` gives an optional Rust `StopReason`, such as
+`Converged`, `StepLimit`, or `Cancelled`. Python exposes the same classification as
+`result.message.stop_reason` using names such as `"step_limit"`. The display message and
+`success` flag still describe the legacy status. For example, a sampler that reaches its step
+budget reports success with `StopReason::StepLimit`. Older JSON summaries can omit the reason.
+Construct custom `StatusMessage` values with `StatusMessage::default()` and its setters.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`

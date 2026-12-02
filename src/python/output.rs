@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 
 use crate::{
     core::{EvalCounts, MCMCSummary, MinimizationSummary, MultiStartSummary, Uncertainty},
-    traits::StatusMessage,
+    traits::{StatusMessage, StopReason},
     NalgebraProvider,
 };
 
@@ -51,6 +51,7 @@ pub struct PyStatusMessage {
     success: bool,
     text: Option<String>,
     display: String,
+    stop_reason: Option<StopReason>,
 }
 
 #[pymethods]
@@ -63,6 +64,11 @@ impl PyStatusMessage {
     fn text(&self) -> Option<&str> {
         self.text.as_deref()
     }
+    /// The machine-readable stop reason, or None when unavailable.
+    #[getter]
+    fn stop_reason(&self) -> Option<&'static str> {
+        self.stop_reason.map(StopReason::as_str)
+    }
     fn __str__(&self) -> &str {
         &self.display
     }
@@ -74,6 +80,7 @@ impl From<StatusMessage> for PyStatusMessage {
             success: value.success(),
             text: value.text().map(ToOwned::to_owned),
             display: value.to_string(),
+            stop_reason: value.stop_reason(),
         }
     }
 }

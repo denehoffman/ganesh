@@ -31,7 +31,7 @@ pub use linesearch::{LineSearch, LineSearchOutput, LineSearchResult, LineSearchS
 
 /// Module containing the [`Status`] trait.
 pub mod status;
-pub use status::{ProgressStatus, Status, StatusMessage, StatusType};
+pub use status::{ProgressStatus, Status, StatusMessage, StatusType, StopReason};
 
 /// Scalar- and linear-algebra-generic coordinate transforms.
 pub mod transform;

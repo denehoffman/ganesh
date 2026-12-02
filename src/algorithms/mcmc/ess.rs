@@ -9,7 +9,9 @@ use crate::core::{
     utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, MaxSteps,
     NalgebraProvider, RandomScalar, Vector,
 };
-use crate::traits::{Algorithm, LogDensity, SupportsParameterNames, Transform, TransformedProblem};
+use crate::traits::{
+    Algorithm, LogDensity, StopReason, SupportsParameterNames, Transform, TransformedProblem,
+};
 use fastrand::Rng;
 use std::{cell::OnceCell, marker::PhantomData};
 
@@ -849,6 +851,7 @@ where
                 status
                     .message
                     .fail_with_message("ESS slice shrink limit reached");
+                status.message.set_stop_reason(StopReason::SliceShrinkLimit);
                 return Ok(());
             }
         }
@@ -892,18 +895,9 @@ where
             .first()
             .and_then(|walker| walker.first())
             .map_or(0, Vector::len);
-        let mut message = status.message.clone();
-        if matches!(message.status_type, crate::traits::StatusType::Custom)
-            && message
-                .text()
-                .is_some_and(|text| text.contains("Maximum number of steps reached"))
-        {
-            let text = message.text_or_empty().to_string();
-            message.succeed_with_message(text);
-        }
         Ok(MCMCSummary {
             parameter_names: config.parameter_names.clone(),
-            message,
+            message: status.summary_message(),
             chain: status.chain.clone(),
             evals: status.evals,
             dimension: (walkers, steps, variables),
@@ -970,6 +964,10 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(matches!(result.message.status_type, StatusType::Failed));
+        assert_eq!(
+            result.message.stop_reason(),
+            Some(StopReason::SliceShrinkLimit)
+        );
         assert_eq!(
             result.message.text(),
             Some("ESS slice shrink limit reached")

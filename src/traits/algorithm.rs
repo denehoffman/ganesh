@@ -1,4 +1,7 @@
-use crate::{core::Callbacks, traits::Status};
+use crate::{
+    core::Callbacks,
+    traits::{Status, StopReason},
+};
 use std::convert::Infallible;
 
 /// A trait representing an [`Algorithm`] which can be used to solve a problem `P`.
@@ -184,18 +187,26 @@ where
     S: Status,
     A: Algorithm<P, S, U, E>,
 {
-    if status.check_invariants().is_break()
-        || callbacks.check_on_start(current_step, status).is_break()
-    {
+    if status.check_invariants().is_break() {
+        status.set_message().record_stop(StopReason::InvalidState);
+        return Ok(current_step);
+    }
+    status.set_message().clear_stop_reason();
+    if callbacks.check_on_start(current_step, status).is_break() {
+        status.set_message().record_stop(StopReason::Callback);
         return Ok(current_step);
     }
     loop {
         algorithm.step(current_step, problem, status, args, config)?;
-        if status.check_invariants().is_break()
-            || callbacks
-                .check_for_termination(current_step, algorithm, problem, status, args, config)
-                .is_break()
+        if status.check_invariants().is_break() {
+            status.set_message().record_stop(StopReason::InvalidState);
+            return Ok(current_step);
+        }
+        if callbacks
+            .check_for_termination(current_step, algorithm, problem, status, args, config)
+            .is_break()
         {
+            status.set_message().record_stop(StopReason::Callback);
             return Ok(current_step);
         }
         current_step += 1;
@@ -229,8 +240,10 @@ where
 mod tests {
     use super::*;
     use crate::{
-        core::{MaxSteps, ProgressObserver},
-        traits::{CheckpointableAlgorithm, StatusMessage, StatusType},
+        core::{
+            AtomicAbortSignal, CheckpointOnSignal, CheckpointStore, MaxSteps, ProgressObserver,
+        },
+        traits::{AbortSignal, CheckpointableAlgorithm, StatusMessage, StatusType, Terminator},
     };
     use serde::{Deserialize, Serialize};
     use std::{cell::RefCell, convert::Infallible, ops::ControlFlow, rc::Rc};
@@ -370,6 +383,7 @@ mod tests {
         assert_eq!(algorithm.finalizations, 1);
         assert_eq!(observer.borrow().emitted_lines(), 0);
         assert_eq!(message.text(), Some("Maximum number of steps reached (0)"));
+        assert_eq!(message.stop_reason(), Some(StopReason::StepLimit));
     }
 
     #[test]
@@ -395,11 +409,113 @@ mod tests {
             assert_eq!(steps, new_steps, "budget {limit}");
             assert_eq!(algorithm.initializations, 0);
             assert_eq!(algorithm.finalizations, 1);
+            assert_eq!(message.stop_reason(), Some(StopReason::StepLimit));
             assert_eq!(
                 message.text_or_empty(),
                 format!("Maximum number of steps reached ({limit})")
             );
         }
+    }
+
+    #[test]
+    fn cancellation_and_checkpoint_stops_are_distinct() {
+        let config = InvariantConfig {
+            fail_after_initialize: false,
+            fail_after_step: false,
+        };
+        let signal = AtomicAbortSignal::new();
+        let mut algorithm = InvariantAlgorithm::default();
+        signal.abort();
+        let (_, cancelled) = algorithm
+            .process(
+                &(),
+                &(),
+                (),
+                config,
+                Callbacks::empty().with_terminator(signal.clone()),
+            )
+            .unwrap();
+        assert_eq!(cancelled.stop_reason(), Some(StopReason::Cancelled));
+        assert!(!signal.is_aborted());
+
+        let store = CheckpointStore::default();
+        let sink = store.clone();
+        signal.abort();
+        let (_, checkpointed) = algorithm
+            .process(
+                &(),
+                &(),
+                (),
+                config,
+                Callbacks::empty()
+                    .with_terminator(CheckpointOnSignal::new(signal, move |checkpoint| {
+                        sink.save(checkpoint)
+                    })),
+            )
+            .unwrap();
+        assert_eq!(checkpointed.stop_reason(), Some(StopReason::Checkpoint));
+        let (saved_status, next_step) = store.load().unwrap();
+        assert_eq!(next_step, 1);
+        assert_eq!(saved_status.message.stop_reason(), None);
+    }
+
+    #[test]
+    fn display_text_and_previous_stop_do_not_classify_a_custom_callback() {
+        #[derive(Clone)]
+        struct Stop;
+
+        impl Terminator<InvariantAlgorithm, (), InvariantStatus, (), Infallible, InvariantConfig> for Stop {
+            fn check_on_start(&mut self, _: usize, _: &mut InvariantStatus) -> ControlFlow<()> {
+                ControlFlow::Break(())
+            }
+
+            fn check_for_termination(
+                &mut self,
+                _: usize,
+                _: &mut InvariantAlgorithm,
+                _: &(),
+                _: &mut InvariantStatus,
+                _: &(),
+                _: &InvariantConfig,
+            ) -> ControlFlow<()> {
+                ControlFlow::Break(())
+            }
+        }
+
+        let config = InvariantConfig {
+            fail_after_initialize: false,
+            fail_after_step: false,
+        };
+        let mut algorithm = InvariantAlgorithm::default();
+        let (_, first_stop) = algorithm
+            .process(
+                &(),
+                &(),
+                (),
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(0)),
+            )
+            .unwrap();
+        let checkpoint = (
+            InvariantStatus {
+                message: first_stop,
+                invalid: false,
+            },
+            0,
+        );
+        let (steps, stopped) = algorithm
+            .process_from_checkpoint(
+                &(),
+                &(),
+                (),
+                config,
+                &checkpoint,
+                Callbacks::empty().with_terminator(Stop),
+            )
+            .unwrap();
+        assert_eq!(steps, 0);
+        assert_eq!(stopped.text(), Some("Maximum number of steps reached (0)"));
+        assert_eq!(stopped.stop_reason(), Some(StopReason::Callback));
     }
 
     #[test]
@@ -423,6 +539,7 @@ mod tests {
         assert_eq!(steps, 0);
         assert!(matches!(message.status_type, StatusType::Failed));
         assert_eq!(message.text(), Some("invariant failed"));
+        assert_eq!(message.stop_reason(), Some(StopReason::InvalidState));
     }
 
     #[test]

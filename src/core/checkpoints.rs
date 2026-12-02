@@ -1,4 +1,4 @@
-use crate::traits::{AbortSignal, CheckpointableAlgorithm, Status, Terminator};
+use crate::traits::{AbortSignal, CheckpointableAlgorithm, Status, StopReason, Terminator};
 use parking_lot::Mutex;
 use std::{ops::ControlFlow, sync::Arc};
 
@@ -96,8 +96,10 @@ where
             let checkpoint = algorithm.checkpoint(status, current_step.saturating_add(1));
             (self.sink)(checkpoint);
             self.signal.reset();
-            status.set_message().custom("Checkpoint requested");
+            let message = status.set_message();
+            message.custom("Checkpoint requested");
             if self.action == CheckpointAction::Stop {
+                message.set_stop_reason(StopReason::Checkpoint);
                 return ControlFlow::Break(());
             }
         }
