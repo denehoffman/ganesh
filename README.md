@@ -160,6 +160,15 @@ steps on resume. For example, resuming at step 500 with `MaxSteps(800)` reports 
 300 more completed steps. Samplers report completed sweeps independently of how many draws they
 keep. JSON summaries include `completed_steps` on the message.
 
+Use `ganesh::core::EvaluationBudget::new(limit)` to put a hard cap on calls to a value-only
+objective or log density, then pass `&budget.value_only(&problem)` to the solver. For
+`BoundedFiniteDifferences`, attach the budget with `.with_evaluation_budget(&budget)` so each
+feasible probe is counted. `budget.attempted()` includes calls that returned an error. When a
+required call would exceed the cap, the solver propagates `GaneshError::EvaluationLimit`. If the
+cap blocks an optional final Hessian, the fit remains available with unavailable uncertainty.
+For custom analytic or fused callbacks, use `budget.evaluate(|| ...)` at the invocation you
+want to count. Each invocation reserves one call, even when it returns several quantities.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`

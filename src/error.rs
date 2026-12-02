@@ -16,6 +16,12 @@ pub enum GaneshError<E = Infallible> {
     /// Failure specific to bounded finite differences.
     #[error(transparent)]
     FiniteDifference(#[from] FiniteDifferenceError),
+    /// An evaluation budget had no remaining calls when an evaluation was requested.
+    #[error("Evaluation budget exhausted after {limit} calls")]
+    EvaluationLimit {
+        /// The maximum number of calls allowed.
+        limit: usize,
+    },
     /// The problem callback returned an error during evaluation.
     #[error("Problem evaluation failed: {0}")]
     Evaluation(E),
@@ -28,6 +34,7 @@ impl GaneshError {
             Self::ConfigError(message) => GaneshError::ConfigError(message),
             Self::NumericalError(message) => GaneshError::NumericalError(message),
             Self::FiniteDifference(error) => GaneshError::FiniteDifference(error),
+            Self::EvaluationLimit { limit } => GaneshError::EvaluationLimit { limit },
             Self::Evaluation(error) => match error {},
         }
     }
