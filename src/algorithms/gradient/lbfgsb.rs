@@ -240,6 +240,9 @@ where
 
     /// Configure native lower/upper bounds.
     ///
+    /// For value-only objectives defined inside a box, wrap the objective in
+    /// [`crate::traits::BoundedFiniteDifferences`] with its external-coordinate limits.
+    ///
     /// # Errors
     /// Returns a configuration error for invalid endpoints.
     pub fn with_bounds<I>(mut self, bounds: I) -> GaneshResult<Self>
@@ -416,15 +419,6 @@ where
         self.m_system = None;
     }
 
-    fn bound_limits(bound: ScalarBound<T>) -> (T, T) {
-        match bound {
-            ScalarBound::Unbounded => (-T::infinity(), T::infinity()),
-            ScalarBound::Lower(lower) => (lower, T::infinity()),
-            ScalarBound::Upper(upper) => (-T::infinity(), upper),
-            ScalarBound::Both(lower, upper) => (lower, upper),
-        }
-    }
-
     fn m_dot_vec(&self, value: &Vector<T, B>) -> Vector<T, B> {
         self.m_system
             .as_ref()
@@ -523,7 +517,7 @@ where
         let mut moving = 0;
         for index in 0..n {
             let (lower, upper) = bounds
-                .map(|values| Self::bound_limits(values[index]))
+                .map(|values| values[index].limits())
                 .unwrap_or_else(|| (-T::infinity(), T::infinity()));
             let gradient = self.gradient.get(index);
             breakpoints[index] = if gradient < T::zero() {
@@ -557,7 +551,7 @@ where
         // direction before testing whether the next segment contains a minimum.
         while delta_min >= delta_break || delta_break == T::zero() {
             let (lower, upper) = bounds
-                .map(|values| Self::bound_limits(values[breakpoint]))
+                .map(|values| values[breakpoint].limits())
                 .unwrap_or_else(|| (-T::infinity(), T::infinity()));
             xcp.set(
                 breakpoint,
@@ -612,7 +606,7 @@ where
         let free = (0..n)
             .filter(|&index| {
                 let (lower, upper) = bounds
-                    .map(|values| Self::bound_limits(values[index]))
+                    .map(|values| values[index].limits())
                     .unwrap_or_else(|| (-T::infinity(), T::infinity()));
                 xcp.get(index) > lower && xcp.get(index) < upper
             })
@@ -662,7 +656,7 @@ where
         let mut alpha = T::one();
         for (position, &index) in free.iter().enumerate() {
             let (lower, upper) = bounds
-                .map(|values| Self::bound_limits(values[index]))
+                .map(|values| values[index].limits())
                 .unwrap_or_else(|| (-T::infinity(), T::infinity()));
             let d = unconstrained.get(position);
             let candidate = if d > T::zero() {
@@ -2295,7 +2289,7 @@ mod breakpoint_tests {
             .iter()
             .enumerate()
             .map(|(i, &bound)| {
-                let (lo, hi) = LBFGSB::<T, B, StrongWolfeLineSearch<T, B>>::bound_limits(bound);
+                let (lo, hi) = bound.limits();
                 let g = algorithm.gradient.get(i);
                 if g > T::zero() {
                     (algorithm.x.get(i) - lo) / g
@@ -2316,8 +2310,7 @@ mod breakpoint_tests {
                     .iter()
                     .enumerate()
                     .map(|(i, &bound)| {
-                        let (lo, hi) =
-                            LBFGSB::<T, B, StrongWolfeLineSearch<T, B>>::bound_limits(bound);
+                        let (lo, hi) = bound.limits();
                         let value = algorithm.x.get(i) - t * algorithm.gradient.get(i);
                         if value < lo {
                             lo
@@ -2426,8 +2419,7 @@ mod breakpoint_tests {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, &bound)| {
-                        let (lo, hi) =
-                            LBFGSB::<T, B, StrongWolfeLineSearch<T, B>>::bound_limits(bound);
+                        let (lo, hi) = bound.limits();
                         (actual.get(i) > lo && actual.get(i) < hi).then_some(i)
                     })
                     .collect();

@@ -21,6 +21,10 @@ pub use numeric_problem::{
     ScalarLogDensity as LogDensity, ValueGradientHessian,
 };
 
+/// Bound-aware numerical derivatives for value-only objectives.
+pub mod finite_differences;
+pub use finite_differences::{BoundedFiniteDifferences, FiniteDifferenceError};
+
 /// Module containing various line-search methods.
 pub mod linesearch;
 pub use linesearch::{LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};

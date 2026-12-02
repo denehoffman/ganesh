@@ -41,6 +41,9 @@ pub trait ScalarGradient<
 {
     /// Evaluate the gradient, using central finite differences by default.
     ///
+    /// Use [`crate::traits::BoundedFiniteDifferences`] for value callbacks that
+    /// require every numerical derivative probe to lie inside a box.
+    ///
     /// # Errors
     /// Returns an error when objective evaluation fails.
     fn gradient(&self, x: &Vector<T, B>, args: &U) -> Result<Vector<T, B>, E> {
@@ -81,14 +84,7 @@ pub trait ScalarGradient<
                 hessian.set(row, column, (plus.get(row) - minus.get(row)) / (two * step));
             }
         }
-        // Numerical noise can make the finite-difference Hessian slightly asymmetric.
-        for row in 0..n {
-            for column in 0..row {
-                let value = (hessian.get(row, column) + hessian.get(column, row)) / two;
-                hessian.set(row, column, value);
-                hessian.set(column, row, value);
-            }
-        }
+        symmetrize_hessian(&mut hessian);
         Ok(hessian)
     }
 
@@ -123,6 +119,18 @@ pub trait ScalarGradient<
     ) -> Result<ValueGradientHessian<T, B>, E> {
         let (value, gradient) = self.evaluate_with_gradient(x, args)?;
         Ok((value, gradient, self.hessian(x, args)?))
+    }
+}
+
+pub(super) fn symmetrize_hessian<T: RealScalar, B: LinearAlgebra<T>>(hessian: &mut Matrix<T, B>) {
+    // Numerical noise can make a finite-difference Hessian slightly asymmetric.
+    let two = T::literal(2.0);
+    for row in 0..hessian.rows() {
+        for column in 0..row {
+            let value = (hessian.get(row, column) + hessian.get(column, row)) / two;
+            hessian.set(row, column, value);
+            hessian.set(column, row, value);
+        }
     }
 }
 

@@ -415,6 +415,15 @@ impl<T: RealScalar> ScalarBound<T> {
             (true, true) => Self::Both(lower, upper),
         })
     }
+
+    pub(crate) fn limits(self) -> (T, T) {
+        match self {
+            Self::Unbounded => (-T::infinity(), T::infinity()),
+            Self::Lower(lower) => (lower, T::infinity()),
+            Self::Upper(upper) => (-T::infinity(), upper),
+            Self::Both(lower, upper) => (lower, upper),
+        }
+    }
 }
 
 /// Smooth linear-algebra-generic box-bounds transform.
