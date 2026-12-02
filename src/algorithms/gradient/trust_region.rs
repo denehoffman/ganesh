@@ -286,6 +286,79 @@ where
         }
     }
 
+    fn initialize_at<P, U, E>(
+        &mut self,
+        problem: &TransformedProblem<'_, P, T, B>,
+        args: &U,
+        position: Vector<T, B>,
+        config: &TrustRegionConfig<T, B>,
+        evals: &mut EvalCounts,
+    ) -> Result<(), E>
+    where
+        P: Gradient<T, B, U, E>,
+    {
+        self.x = position;
+        (self.f, self.g, self.h) = problem.evaluate_with_gradient_and_hessian(&self.x, args)?;
+        self.radius = config.initial_radius;
+        self.max_radius = if config.max_radius > config.initial_radius {
+            config.max_radius
+        } else {
+            config.initial_radius
+        };
+        evals.record_fgh();
+        Ok(())
+    }
+
+    // Reports whether the trial became the accepted point.
+    #[inline]
+    fn attempt_step<P, U, E>(
+        &mut self,
+        problem: &TransformedProblem<'_, P, T, B>,
+        args: &U,
+        config: &TrustRegionConfig<T, B>,
+        evals: &mut EvalCounts,
+    ) -> Result<bool, E>
+    where
+        P: Gradient<T, B, U, E>,
+    {
+        let p = self.step_direction(config.subproblem);
+        let predicted = self.predicted_reduction(&p);
+        let quarter = T::literal(0.25);
+        if !predicted.is_finite() || predicted <= T::zero() {
+            self.radius = self.radius * quarter;
+            return Ok(false);
+        }
+
+        let x_trial = self.x.add(&p);
+        let f_trial = problem.evaluate(&x_trial, args)?;
+        evals.record_f();
+        let rho = (self.f - f_trial) / predicted;
+        let three_quarters = T::literal(0.75);
+        let hits_boundary =
+            (p.norm() - self.radius).abs() <= T::literal(1e-12) * (T::one() + self.radius);
+        if rho < quarter {
+            self.radius = quarter * p.norm();
+        } else if rho > three_quarters && hits_boundary {
+            let candidate = T::literal(2.0) * self.radius;
+            self.radius = if candidate < self.max_radius {
+                candidate
+            } else {
+                self.max_radius
+            };
+        }
+
+        if rho > config.eta {
+            let (gradient, hessian) = problem.gradient_with_hessian(&x_trial, args)?;
+            evals.record_gh();
+            self.x = x_trial;
+            self.f = f_trial;
+            self.g = gradient;
+            self.h = hessian;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Run a fixed number of trust-region steps.
     ///
     /// # Errors
@@ -303,63 +376,16 @@ where
         P: Gradient<T, B, U, E>,
     {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.x = transformed
+        let position = transformed
             .initial_position(&init)
             .map_err(GaneshError::with_evaluation_error)?;
-        (self.f, self.g, self.h) = transformed
-            .evaluate_with_gradient_and_hessian(&self.x, args)
+        let mut evals = EvalCounts::default();
+        self.initialize_at(&transformed, args, position, &config, &mut evals)
             .map_err(GaneshError::Evaluation)?;
-        self.radius = config.initial_radius;
-        self.max_radius = if config.max_radius > config.initial_radius {
-            config.max_radius
-        } else {
-            config.initial_radius
-        };
-
-        let mut evals = EvalCounts::new(1, 1, 1);
-        let quarter = T::literal(0.25);
-        let three_quarters = T::literal(0.75);
-        let two = T::literal(2.0);
-        let boundary_tol_scale = T::literal(1e-12);
 
         for _ in 0..steps {
-            let p = self.step_direction(config.subproblem);
-            let predicted = self.predicted_reduction(&p);
-            if !predicted.is_finite() || predicted <= T::zero() {
-                self.radius = self.radius * quarter;
-                continue;
-            }
-
-            let x_trial = self.x.add(&p);
-            let f_trial = transformed
-                .evaluate(&x_trial, args)
+            self.attempt_step(&transformed, args, &config, &mut evals)
                 .map_err(GaneshError::Evaluation)?;
-            evals.record_f();
-            let rho = (self.f - f_trial) / predicted;
-            let hits_boundary =
-                (p.norm() - self.radius).abs() <= boundary_tol_scale * (T::one() + self.radius);
-
-            if rho < quarter {
-                self.radius = quarter * p.norm();
-            } else if rho > three_quarters && hits_boundary {
-                let candidate = two * self.radius;
-                self.radius = if candidate < self.max_radius {
-                    candidate
-                } else {
-                    self.max_radius
-                };
-            }
-
-            if rho > config.eta {
-                let (g_trial, h_trial) = transformed
-                    .gradient_with_hessian(&x_trial, args)
-                    .map_err(GaneshError::Evaluation)?;
-                evals.record_gh();
-                self.x = x_trial;
-                self.f = f_trial;
-                self.g = g_trial;
-                self.h = h_trial;
-            }
         }
 
         Ok(MinimizationResult {
@@ -389,21 +415,14 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.x = match transformed.initial_position(init) {
+        let position = match transformed.initial_position(init) {
             Ok(position) => position,
             Err(error) => {
                 status.reject_initial_geometry(init, error);
                 return Ok(());
             }
         };
-        (self.f, self.g, self.h) = transformed.evaluate_with_gradient_and_hessian(&self.x, args)?;
-        self.radius = config.initial_radius;
-        self.max_radius = if config.max_radius > config.initial_radius {
-            config.max_radius
-        } else {
-            config.initial_radius
-        };
-        status.evals.record_fgh();
+        self.initialize_at(&transformed, args, position, config, &mut status.evals)?;
         status.initialize(init.clone(), self.f);
         Ok(())
     }
@@ -417,39 +436,7 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let p = self.step_direction(config.subproblem);
-        let predicted = self.predicted_reduction(&p);
-        let quarter = T::literal(0.25);
-        if !predicted.is_finite() || predicted <= T::zero() {
-            self.radius = self.radius * quarter;
-            return Ok(());
-        }
-
-        let x_trial = self.x.add(&p);
-        let f_trial = transformed.evaluate(&x_trial, args)?;
-        status.evals.record_f();
-        let rho = (self.f - f_trial) / predicted;
-        let three_quarters = T::literal(0.75);
-        let hits_boundary =
-            (p.norm() - self.radius).abs() <= T::literal(1e-12) * (T::one() + self.radius);
-        if rho < quarter {
-            self.radius = quarter * p.norm();
-        } else if rho > three_quarters && hits_boundary {
-            let candidate = T::literal(2.0) * self.radius;
-            self.radius = if candidate < self.max_radius {
-                candidate
-            } else {
-                self.max_radius
-            };
-        }
-
-        if rho > config.eta {
-            let (gradient, hessian) = transformed.gradient_with_hessian(&x_trial, args)?;
-            status.evals.record_gh();
-            self.x = x_trial;
-            self.f = f_trial;
-            self.g = gradient;
-            self.h = hessian;
+        if self.attempt_step(&transformed, args, config, &mut status.evals)? {
             status.set_position(transformed.to_external(&self.x), self.f);
         }
         Ok(())
@@ -676,6 +663,67 @@ mod tests {
         assert!(result.evals.f() > 0);
         assert!(result.evals.g() > 0);
         assert!(result.evals.h() > 0);
+    }
+
+    #[test]
+    fn fixed_steps_and_lifecycle_agree_on_rejected_and_accepted_trials() {
+        struct Quartic;
+
+        impl CostFunction for Quartic {
+            fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
+                let x = x.get(0);
+                Ok(100.0f64.mul_add((x - 1.0).powi(4), x * x))
+            }
+        }
+
+        impl Gradient for Quartic {
+            fn gradient(&self, x: &Vector, _: &()) -> Result<Vector, Infallible> {
+                let x = x.get(0);
+                Ok([400.0f64.mul_add((x - 1.0).powi(3), 2.0 * x)].into())
+            }
+
+            fn hessian(&self, x: &Vector, _: &()) -> Result<Matrix, Infallible> {
+                Ok(Matrix::from_vec(
+                    1,
+                    1,
+                    vec![1_200.0f64.mul_add((x.get(0) - 1.0).powi(2), 2.0)],
+                ))
+            }
+        }
+
+        // The first trial at zero has a worse objective. The smaller trial at 0.75 is accepted.
+        for (steps, expected_x, expected_f, expected_evals) in [
+            (0, 1.0, 1.0, EvalCounts::new(1, 1, 1)),
+            (1, 1.0, 1.0, EvalCounts::new(2, 1, 1)),
+            (2, 0.75, 0.953125, EvalCounts::new(3, 2, 2)),
+        ] {
+            let init: Vector = [1.0].into();
+            let fixed = TrustRegion::default()
+                .run_steps(
+                    &Quartic,
+                    &(),
+                    init.clone(),
+                    TrustRegionConfig::default(),
+                    steps,
+                )
+                .unwrap();
+            let driven = TrustRegion::default()
+                .process(
+                    &Quartic,
+                    &(),
+                    init,
+                    TrustRegionConfig::default(),
+                    Callbacks::empty().with_terminator(MaxSteps(steps)),
+                )
+                .unwrap();
+
+            assert_eq!(fixed.x.get(0), expected_x);
+            assert_eq!(fixed.fx, expected_f);
+            assert_eq!(fixed.evals, expected_evals);
+            assert_eq!(driven.x, fixed.x);
+            assert_eq!(driven.fx, fixed.fx);
+            assert_eq!(driven.evals, fixed.evals + EvalCounts::new(0, 0, 1));
+        }
     }
 
     #[test]

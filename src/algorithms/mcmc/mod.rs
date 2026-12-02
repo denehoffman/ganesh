@@ -678,12 +678,12 @@ mod transition_tests {
                 Callbacks::empty().with_terminator(MaxSteps(1)),
             )
             .unwrap();
-        for i in 0..3 {
+        for (i, initial_position) in init.iter().enumerate() {
             let j = (i + 1) % 3;
             let k = (i + 2) % 3;
             let direction =
                 result.chain[j][usize::from(j < i)].sub(&result.chain[k][usize::from(k < i)]);
-            let displacement = result.chain[i][1].sub(&init[i]);
+            let displacement = result.chain[i][1].sub(initial_position);
             assert!(displacement.norm() > 0.0);
             assert!(
                 parallel(&displacement, &direction),
