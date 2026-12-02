@@ -5,7 +5,7 @@ use crate::{
 };
 use std::convert::Infallible;
 
-use super::algorithm::run_until_terminated;
+use super::algorithm::run_and_finalize;
 
 /// A trait for algorithms which can save and restore step-boundary checkpoints.
 pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
@@ -58,7 +58,7 @@ pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
             .restore(checkpoint, &config)
             .map_err(GaneshError::with_evaluation_error)?;
         let mut cbs: Callbacks<Self, P, S, U, E, Self::Config> = callbacks.into();
-        let current_step = run_until_terminated(
+        let current_step = run_and_finalize(
             self,
             problem,
             args,
@@ -68,8 +68,6 @@ pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
             next_step,
         )
         .map_err(GaneshError::Evaluation)?;
-        self.postprocessing(problem, &mut status, args, &config)
-            .map_err(GaneshError::Evaluation)?;
         self.summarize(current_step, problem, &status, args, &init, &config)
             .map_err(GaneshError::Evaluation)
     }

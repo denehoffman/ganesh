@@ -100,13 +100,15 @@ pub struct StatusMessage {
     pub text: Option<Cow<'static, str>>,
     #[serde(default)]
     stop_reason: Option<StopReason>,
+    #[serde(default)]
+    completed_steps: Option<usize>,
 }
 impl StatusMessage {
     /// Reset the status message to uninitialized
     pub fn reset(&mut self) {
         self.status_type = StatusType::Uninitialized;
         self.text = None;
-        self.stop_reason = None;
+        self.clear_run_stop();
     }
     /// Set the status message to uninitialized
     pub fn uninitialize(&mut self) {
@@ -225,14 +227,28 @@ impl StatusMessage {
         self.stop_reason
     }
 
+    /// Returns the total completed steps recorded for this run, including steps from a checkpoint.
+    ///
+    /// A step is complete once the driver reaches the post-step callbacks. Initialization,
+    /// postprocessing, and a step that stops during the status check are excluded.
+    /// Returns `None` when the count is unavailable, such as in older serialized summaries.
+    pub const fn completed_steps(&self) -> Option<usize> {
+        self.completed_steps
+    }
+
     /// Record why the run is stopping without changing the display or success status.
     /// Call this after setting a status message, immediately before signalling a stop.
     pub const fn set_stop_reason(&mut self, reason: StopReason) {
         self.stop_reason = Some(reason);
     }
 
-    pub(crate) const fn clear_stop_reason(&mut self) {
+    pub(crate) const fn clear_run_stop(&mut self) {
         self.stop_reason = None;
+        self.completed_steps = None;
+    }
+
+    pub(crate) const fn record_completed_steps(&mut self, completed_steps: usize) {
+        self.completed_steps = Some(completed_steps);
     }
 
     pub(crate) fn record_stop(&mut self, fallback: StopReason) {
@@ -314,16 +330,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_json_round_trips_the_stop_reason_and_reads_old_messages() {
+    fn status_json_round_trips_run_metadata_and_reads_old_messages() {
         let mut message: StatusMessage =
             serde_json::from_str(r#"{"status_type":"Custom","text":"saved run"}"#).unwrap();
         assert_eq!(message.stop_reason(), None);
+        assert_eq!(message.completed_steps(), None);
 
         message.set_stop_reason(StopReason::Checkpoint);
+        message.record_completed_steps(12);
         let json = serde_json::to_value(&message).unwrap();
         assert_eq!(json["stop_reason"], StopReason::Checkpoint.as_str());
+        assert_eq!(json["completed_steps"], 12);
         let restored: StatusMessage = serde_json::from_value(json).unwrap();
         assert_eq!(restored.stop_reason(), Some(StopReason::Checkpoint));
+        assert_eq!(restored.completed_steps(), Some(12));
         assert_eq!(restored.to_string(), "Message: saved run");
     }
 }

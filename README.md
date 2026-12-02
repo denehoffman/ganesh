@@ -154,6 +154,12 @@ For a completed run, `result.message.stop_reason()` gives an optional Rust `Stop
 budget reports success with `StopReason::StepLimit`. Older JSON summaries can omit the reason.
 Construct custom `StatusMessage` values with `StatusMessage::default()` and its setters.
 
+`result.message.completed_steps()` in Rust and `result.message.completed_steps` in Python
+report the total steps that reached the post-step callback boundary. The count includes saved
+steps on resume. For example, resuming at step 500 with `MaxSteps(800)` reports 800 after
+300 more completed steps. Samplers report completed sweeps independently of how many draws they
+keep. JSON summaries include `completed_steps` on the message.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`

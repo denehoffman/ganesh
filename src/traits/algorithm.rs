@@ -63,6 +63,7 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     }
 
     /// Generates a new [`Algorithm::Summary`] from the current state of the [`Algorithm`], which can be displayed or used elsewhere.
+    /// The driver's completed-step total is available on `status.message()`.
     ///
     /// # Errors
     ///
@@ -109,8 +110,7 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
         let mut cbs: Callbacks<Self, P, S, U, E, Self::Config> = callbacks.into();
         self.initialize(problem, &mut status, args, &init, &config)?;
         let current_step =
-            run_until_terminated(self, problem, args, &config, &mut status, &mut cbs, 0)?;
-        self.postprocessing(problem, &mut status, args, &config)?;
+            run_and_finalize(self, problem, args, &config, &mut status, &mut cbs, 0)?;
         self.summarize(current_step, problem, &status, args, &init, &config)
     }
 
@@ -173,8 +173,8 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     }
 }
 
-/// Run the shared step loop after initialization or checkpoint restore.
-pub(super) fn run_until_terminated<A, P, S, U, E>(
+/// Run the shared step loop and postprocess after initialization or checkpoint restore.
+pub(super) fn run_and_finalize<A, P, S, U, E>(
     algorithm: &mut A,
     problem: &P,
     args: &U,
@@ -187,30 +187,33 @@ where
     S: Status,
     A: Algorithm<P, S, U, E>,
 {
-    if status.check_invariants().is_break() {
-        status.set_message().record_stop(StopReason::InvalidState);
-        return Ok(current_step);
-    }
-    status.set_message().clear_stop_reason();
-    if callbacks.check_on_start(current_step, status).is_break() {
-        status.set_message().record_stop(StopReason::Callback);
-        return Ok(current_step);
-    }
-    loop {
-        algorithm.step(current_step, problem, status, args, config)?;
-        if status.check_invariants().is_break() {
-            status.set_message().record_stop(StopReason::InvalidState);
-            return Ok(current_step);
+    let (fallback, completed_steps) = if status.check_invariants().is_break() {
+        (StopReason::InvalidState, current_step)
+    } else {
+        status.set_message().clear_run_stop();
+        if callbacks.check_on_start(current_step, status).is_break() {
+            (StopReason::Callback, current_step)
+        } else {
+            loop {
+                algorithm.step(current_step, problem, status, args, config)?;
+                if status.check_invariants().is_break() {
+                    break (StopReason::InvalidState, current_step);
+                }
+                let next_step = current_step.saturating_add(1);
+                if callbacks
+                    .check_for_termination(current_step, algorithm, problem, status, args, config)
+                    .is_break()
+                {
+                    break (StopReason::Callback, next_step);
+                }
+                current_step = next_step;
+            }
         }
-        if callbacks
-            .check_for_termination(current_step, algorithm, problem, status, args, config)
-            .is_break()
-        {
-            status.set_message().record_stop(StopReason::Callback);
-            return Ok(current_step);
-        }
-        current_step += 1;
-    }
+    };
+    status.set_message().record_stop(fallback);
+    algorithm.postprocessing(problem, status, args, config)?;
+    status.set_message().record_completed_steps(completed_steps);
+    Ok(current_step)
 }
 
 /// A trait for algorithm configs which can propagate parameter names into summaries.
@@ -384,6 +387,7 @@ mod tests {
         assert_eq!(observer.borrow().emitted_lines(), 0);
         assert_eq!(message.text(), Some("Maximum number of steps reached (0)"));
         assert_eq!(message.stop_reason(), Some(StopReason::StepLimit));
+        assert_eq!(message.completed_steps(), Some(0));
     }
 
     #[test]
@@ -410,6 +414,7 @@ mod tests {
             assert_eq!(algorithm.initializations, 0);
             assert_eq!(algorithm.finalizations, 1);
             assert_eq!(message.stop_reason(), Some(StopReason::StepLimit));
+            assert_eq!(message.completed_steps(), Some(4 + new_steps));
             assert_eq!(
                 message.text_or_empty(),
                 format!("Maximum number of steps reached ({limit})")
@@ -436,6 +441,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cancelled.stop_reason(), Some(StopReason::Cancelled));
+        assert_eq!(cancelled.completed_steps(), Some(1));
         assert!(!signal.is_aborted());
 
         let store = CheckpointStore::default();
@@ -456,7 +462,9 @@ mod tests {
         assert_eq!(checkpointed.stop_reason(), Some(StopReason::Checkpoint));
         let (saved_status, next_step) = store.load().unwrap();
         assert_eq!(next_step, 1);
+        assert_eq!(checkpointed.completed_steps(), Some(next_step));
         assert_eq!(saved_status.message.stop_reason(), None);
+        assert_eq!(saved_status.message.completed_steps(), None);
     }
 
     #[test]
@@ -516,6 +524,7 @@ mod tests {
         assert_eq!(steps, 0);
         assert_eq!(stopped.text(), Some("Maximum number of steps reached (0)"));
         assert_eq!(stopped.stop_reason(), Some(StopReason::Callback));
+        assert_eq!(stopped.completed_steps(), Some(0));
     }
 
     #[test]
@@ -540,6 +549,7 @@ mod tests {
         assert!(matches!(message.status_type, StatusType::Failed));
         assert_eq!(message.text(), Some("invariant failed"));
         assert_eq!(message.stop_reason(), Some(StopReason::InvalidState));
+        assert_eq!(message.completed_steps(), Some(0));
     }
 
     #[test]
@@ -563,5 +573,6 @@ mod tests {
         assert_eq!(steps, 1);
         assert!(matches!(message.status_type, StatusType::Failed));
         assert_eq!(message.text(), Some("invariant failed"));
+        assert_eq!(message.completed_steps(), Some(0));
     }
 }

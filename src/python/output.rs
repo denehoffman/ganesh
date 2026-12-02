@@ -52,6 +52,7 @@ pub struct PyStatusMessage {
     text: Option<String>,
     display: String,
     stop_reason: Option<StopReason>,
+    completed_steps: Option<usize>,
 }
 
 #[pymethods]
@@ -69,6 +70,11 @@ impl PyStatusMessage {
     fn stop_reason(&self) -> Option<&'static str> {
         self.stop_reason.map(StopReason::as_str)
     }
+    /// Total steps completed, including those from a checkpoint, or None when unavailable.
+    #[getter]
+    const fn completed_steps(&self) -> Option<usize> {
+        self.completed_steps
+    }
     fn __str__(&self) -> &str {
         &self.display
     }
@@ -81,6 +87,7 @@ impl From<StatusMessage> for PyStatusMessage {
             text: value.text().map(ToOwned::to_owned),
             display: value.to_string(),
             stop_reason: value.stop_reason(),
+            completed_steps: value.completed_steps(),
         }
     }
 }
