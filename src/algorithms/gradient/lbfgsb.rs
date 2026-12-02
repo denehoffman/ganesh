@@ -7,7 +7,7 @@ use crate::core::{
     PseudoInverse, RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
-use crate::traits::transform::check_dimension;
+use crate::traits::transform::{check_checkpoint_transform, check_dimension};
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, Gradient, LineSearch, LineSearchOutput, LineSearchStart,
     ScalarBound, Status, SupportsParameterNames, Terminator, Transform, TransformedProblem,
@@ -300,6 +300,50 @@ pub struct LBFGSBCheckpoint<T: RealScalar, B: LinearAlgebra<T>> {
     pub status: GradientStatus<T, B>,
     /// Step index at which processing resumes.
     pub next_step: usize,
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> LBFGSBCheckpoint<T, B> {
+    fn validate<L>(&self, config: &LBFGSBConfig<T, L, B>) -> GaneshResult<()> {
+        let dimension = self.x.len();
+        if dimension == 0 {
+            return Err(GaneshError::ConfigError(
+                "the L-BFGS-B checkpoint must contain at least one coordinate".into(),
+            ));
+        }
+        check_dimension("saved L-BFGS-B gradient", self.gradient.len(), dimension)?;
+        if self.s_history.len() != self.y_history.len() {
+            return Err(GaneshError::ConfigError(
+                "the L-BFGS-B checkpoint must contain one gradient difference per displacement"
+                    .into(),
+            ));
+        }
+        if self.s_history.len() > config.history_size {
+            return Err(GaneshError::ConfigError(
+                "the L-BFGS-B checkpoint exceeds the configured memory limit".into(),
+            ));
+        }
+        for (displacement, gradient_difference) in self.s_history.iter().zip(&self.y_history) {
+            check_dimension("saved L-BFGS-B displacement", displacement.len(), dimension)?;
+            check_dimension(
+                "saved L-BFGS-B gradient difference",
+                gradient_difference.len(),
+                dimension,
+            )?;
+        }
+        if let Some(bounds) = &config.bounds {
+            check_dimension("native bounds", bounds.len(), dimension)?;
+            for (index, bound) in bounds.iter().copied().enumerate() {
+                let (lower, upper) = bound.limits();
+                let value = self.x.get(index);
+                if value < lower || value > upper {
+                    return Err(GaneshError::ConfigError(format!(
+                        "saved L-BFGS-B coordinate {index} is outside the native bounds"
+                    )));
+                }
+            }
+        }
+        check_checkpoint_transform(config.transform.as_deref(), &self.x, self.status.x.len())
+    }
 }
 
 /// Unscaled products for the current correction history.
@@ -1120,7 +1164,8 @@ where
         &mut self,
         checkpoint: &Self::Checkpoint,
         config: &Self::Config,
-    ) -> (GradientStatus<T, B>, usize) {
+    ) -> GaneshResult<(GradientStatus<T, B>, usize)> {
+        checkpoint.validate(config)?;
         self.x = checkpoint.x.clone();
         self.fx = checkpoint.fx;
         self.f_previous = checkpoint.f_previous;
@@ -1136,7 +1181,7 @@ where
             self.update_compact_matrices();
         }
         self.line_search = config.line_search.clone();
-        (checkpoint.status.clone(), checkpoint.next_step)
+        Ok((checkpoint.status.clone(), checkpoint.next_step))
     }
 }
 
@@ -1625,7 +1670,8 @@ mod tests {
             GradientStatus<f64>,
             (),
             Infallible,
-        >>::restore(&mut restored, &checkpoint, &config);
+        >>::restore(&mut restored, &checkpoint, &config)
+        .unwrap();
         assert_eq!(next_step, 1);
         assert_eq!(restored.x.to_vec(), algorithm.x.to_vec());
         assert_eq!(restored.gradient.to_vec(), algorithm.gradient.to_vec());
@@ -1903,7 +1949,8 @@ mod unconstrained_tests {
             Infallible,
         >>::restore(
             &mut restored, &checkpoint, &config
-        );
+        )
+        .unwrap();
         assert!(!Arc::ptr_eq(
             original.m_system.as_ref().unwrap(),
             restored.m_system.as_ref().unwrap()
@@ -2147,7 +2194,8 @@ mod unconstrained_tests {
             Infallible,
         >>::restore(
             &mut restored, &checkpoint, &unbounded
-        );
+        )
+        .unwrap();
         assert_eq!(next_step, 1);
         assert!(restored.m_system.is_none());
         assert!(restored.history_products.is_none());
@@ -2172,7 +2220,12 @@ mod unconstrained_tests {
         let bounded = LBFGSBConfig::default()
             .with_bounds([(-5.0, 5.0); 2])
             .unwrap();
-        let _ = <LBFGSB as CheckpointableAlgorithm<Rosenbrock, GradientStatus, (), Infallible>>::restore(&mut restored, &checkpoint, &bounded);
+        <LBFGSB as CheckpointableAlgorithm<Rosenbrock, GradientStatus, (), Infallible>>::restore(
+            &mut restored,
+            &checkpoint,
+            &bounded,
+        )
+        .unwrap();
         assert!(restored.m_system.is_some());
         assert_eq!(restored.w_matrix.cols(), 2 * checkpoint.s_history.len());
     }

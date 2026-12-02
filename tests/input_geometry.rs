@@ -1,14 +1,18 @@
 use ganesh::{
     algorithms::{
-        gradient::{LBFGSBConfig, TrustRegion, TrustRegionConfig, LBFGSB},
+        gradient::{GradientStatus, LBFGSBConfig, TrustRegion, TrustRegionConfig, LBFGSB},
         gradient_free::{
-            DifferentialEvolution, DifferentialEvolutionConfig, NelderMead, NelderMeadConfig,
+            DifferentialEvolution, DifferentialEvolutionConfig, GradientFreeStatus, NelderMead,
+            NelderMeadConfig,
         },
         particles::{PSOConfig, PSO},
     },
     core::{Callbacks, MaxSteps, MinimizationSummary, Uncertainty, UncertaintyFailure},
     error::GaneshError,
-    traits::{Algorithm, Bounds, CostFunction, Gradient, PeriodicTransform, StatusType, Transform},
+    traits::{
+        Algorithm, Bounds, CheckpointableAlgorithm, CostFunction, Gradient, PeriodicTransform,
+        StatusType, Transform,
+    },
     Matrix, NalgebraProvider, ScaleTransform, Vector,
 };
 use std::{cell::Cell, convert::Infallible};
@@ -24,6 +28,173 @@ impl CostFunction for CountedQuadratic {
 }
 
 impl Gradient for CountedQuadratic {}
+
+#[test]
+fn lbfgsb_resume_rejects_incompatible_native_bounds() {
+    let problem = CountedQuadratic::default();
+    let init: Vector = [1.0, 1.0].into();
+    let mut solver = LBFGSB::<f64>::default();
+    let mut status = GradientStatus::default();
+    solver
+        .initialize(&problem, &mut status, &(), &init, &LBFGSBConfig::default())
+        .unwrap();
+    let checkpoint =
+        CheckpointableAlgorithm::<CountedQuadratic, _>::checkpoint(&solver, &status, 0);
+    for bounds in [vec![(-2.0, 2.0)], vec![(-0.5, 0.5); 2]] {
+        problem.0.set(0);
+        let result = LBFGSB::<f64>::default().process_from_checkpoint(
+            &problem,
+            &(),
+            init.clone(),
+            LBFGSBConfig::default().with_bounds(bounds).unwrap(),
+            &checkpoint,
+            Callbacks::empty().with_terminator(MaxSteps(1)),
+        );
+        assert!(
+            matches!(result, Err(GaneshError::ConfigError(message)) if message.contains("native bounds"))
+        );
+        assert_eq!(problem.0.get(), 0);
+    }
+}
+
+#[test]
+fn lbfgsb_restore_rejects_invalid_history_without_replacing_solver_state() {
+    let problem = CountedQuadratic::default();
+    let init: Vector = [1.0, 1.0].into();
+    let mut solver = LBFGSB::<f64>::default();
+    let mut status = GradientStatus::default();
+    let config = LBFGSBConfig::default();
+    solver
+        .initialize(&problem, &mut status, &(), &init, &config)
+        .unwrap();
+    let saved = CheckpointableAlgorithm::<CountedQuadratic, _>::checkpoint(&solver, &status, 0);
+    let mut malformed = saved.clone();
+    malformed.y_history.push([1.0, 2.0].into());
+    let result =
+        CheckpointableAlgorithm::<CountedQuadratic, _>::restore(&mut solver, &malformed, &config);
+    assert!(
+        matches!(result, Err(GaneshError::ConfigError(message)) if message.contains("one gradient difference per displacement"))
+    );
+
+    let after = CheckpointableAlgorithm::<CountedQuadratic, _>::checkpoint(&solver, &status, 0);
+    assert_eq!(after.x, saved.x);
+    assert_eq!(after.gradient, saved.gradient);
+    assert_eq!(after.s_history, saved.s_history);
+    assert_eq!(after.y_history, saved.y_history);
+}
+
+#[test]
+fn nelder_mead_resume_rejects_incompatible_transform_dimensions() {
+    let problem = CountedQuadratic::default();
+    let init: Vector = [1.0].into();
+    let mut solver = NelderMead::<f64>::default();
+    let mut status = GradientFreeStatus::default();
+    solver
+        .initialize(
+            &problem,
+            &mut status,
+            &(),
+            &init,
+            &NelderMeadConfig::default(),
+        )
+        .unwrap();
+    let checkpoint =
+        CheckpointableAlgorithm::<CountedQuadratic, _>::checkpoint(&solver, &status, 0);
+
+    problem.0.set(0);
+    let config = NelderMeadConfig::default().with_transform(Bounds::new([(-2.0, 2.0); 2]).unwrap());
+    let result = NelderMead::<f64>::default().process_from_checkpoint(
+        &problem,
+        &(),
+        init,
+        config,
+        &checkpoint,
+        Callbacks::empty().with_terminator(MaxSteps(1)),
+    );
+    assert!(
+        matches!(result, Err(GaneshError::ConfigError(message)) if message.contains("bounds transform"))
+    );
+    assert_eq!(problem.0.get(), 0);
+}
+
+#[test]
+fn nelder_mead_resume_matches_the_uninterrupted_run_with_a_rectangular_transform() {
+    let problem = CountedQuadratic::default();
+    let init: Vector = [1.5, 0.0].into();
+    let config = || NelderMeadConfig::default().with_transform(EmbeddedLine);
+    let callbacks = || Callbacks::empty().with_terminator(MaxSteps(6));
+    let mut solver = NelderMead::<f64>::default();
+    let mut status = GradientFreeStatus::default();
+    solver
+        .initialize(&problem, &mut status, &(), &init, &config())
+        .unwrap();
+    solver
+        .step(0, &problem, &mut status, &(), &config())
+        .unwrap();
+    let checkpoint =
+        CheckpointableAlgorithm::<CountedQuadratic, _>::checkpoint(&solver, &status, 1);
+    let resumed = NelderMead::<f64>::default()
+        .process_from_checkpoint(
+            &problem,
+            &(),
+            init.clone(),
+            config(),
+            &checkpoint,
+            callbacks(),
+        )
+        .unwrap();
+    let uninterrupted = NelderMead::<f64>::default()
+        .process(&problem, &(), init, config(), callbacks())
+        .unwrap();
+    assert_eq!(resumed.x, uninterrupted.x);
+    assert_eq!(resumed.fx, uninterrupted.fx);
+    assert_eq!(resumed.evals, uninterrupted.evals);
+}
+
+#[test]
+fn resumed_runs_keep_the_callback_error() {
+    struct FallibleQuadratic;
+
+    impl CostFunction<f64, NalgebraProvider, bool, &'static str> for FallibleQuadratic {
+        fn evaluate(&self, x: &Vector, fail: &bool) -> Result<f64, &'static str> {
+            if *fail {
+                return Err("objective unavailable after resume");
+            }
+            Ok(x.dot(x))
+        }
+    }
+
+    let init: Vector = [1.0].into();
+    let mut solver = NelderMead::<f64>::default();
+    let mut status = GradientFreeStatus::default();
+    solver
+        .initialize(
+            &FallibleQuadratic,
+            &mut status,
+            &false,
+            &init,
+            &NelderMeadConfig::default(),
+        )
+        .unwrap();
+    let checkpoint =
+        CheckpointableAlgorithm::<FallibleQuadratic, _, bool, &'static str>::checkpoint(
+            &solver, &status, 0,
+        );
+    let result = solver.process_from_checkpoint(
+        &FallibleQuadratic,
+        &true,
+        init,
+        NelderMeadConfig::default(),
+        &checkpoint,
+        Callbacks::empty().with_terminator(MaxSteps(1)),
+    );
+    assert!(matches!(
+        result,
+        Err(GaneshError::Evaluation(
+            "objective unavailable after resume"
+        ))
+    ));
+}
 
 fn assert_rejected(problem: &CountedQuadratic, summary: &MinimizationSummary, reason: &str) {
     assert!(matches!(summary.message.status_type, StatusType::Failed));

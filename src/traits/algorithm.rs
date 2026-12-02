@@ -347,8 +347,8 @@ mod tests {
             &mut self,
             checkpoint: &Self::Checkpoint,
             _config: &Self::Config,
-        ) -> (InvariantStatus, usize) {
-            checkpoint.clone()
+        ) -> crate::error::GaneshResult<(InvariantStatus, usize)> {
+            Ok(checkpoint.clone())
         }
     }
 
