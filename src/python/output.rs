@@ -163,6 +163,7 @@ impl PyMultiStartSummary {
     fn runs(&self) -> Vec<PyMinimizationSummary> {
         self.inner.runs.iter().cloned().map(Into::into).collect()
     }
+    /// Index of the best run with finite final parameters and objective value, or None.
     #[getter]
     const fn best_run_index(&self) -> Option<usize> {
         self.inner.best_run_index
@@ -171,6 +172,7 @@ impl PyMultiStartSummary {
     const fn restart_count(&self) -> usize {
         self.inner.restart_count
     }
+    /// Best run with finite final parameters and objective value, or None.
     #[getter]
     fn best(&self) -> Option<PyMinimizationSummary> {
         self.inner.best().cloned().map(Into::into)

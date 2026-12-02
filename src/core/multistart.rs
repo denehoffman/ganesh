@@ -21,12 +21,16 @@ use tabled::{
 #[derive(Debug, Clone, Default)]
 pub struct MultiStartState<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     runs: Vec<MinimizationSummary<T, B>>,
+    best_run_index: Option<usize>,
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartState<T, B> {
     /// Create a new empty multistart state.
     pub const fn new() -> Self {
-        Self { runs: Vec::new() }
+        Self {
+            runs: Vec::new(),
+            best_run_index: None,
+        }
     }
 
     /// Get the completed run summaries gathered so far.
@@ -44,21 +48,23 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartState<T, B> {
         self.runs.len().saturating_sub(1)
     }
 
-    /// Get the best run summary seen so far.
+    /// Get the best run with finite final parameters and objective value, if available.
     pub fn best(&self) -> Option<&MinimizationSummary<T, B>> {
         self.best_index().map(|index| &self.runs[index])
     }
 
-    /// Get the index of the best run seen so far.
-    pub fn best_index(&self) -> Option<usize> {
-        self.runs
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| a.fx.total_cmp(&b.fx))
-            .map(|(index, _)| index)
+    /// Get the index of the best run with finite final parameters and objective value.
+    pub const fn best_index(&self) -> Option<usize> {
+        self.best_run_index
     }
 
     pub(crate) fn push(&mut self, summary: MinimizationSummary<T, B>) {
+        if summary.fx.is_finite()
+            && summary.x.all_finite()
+            && self.best().is_none_or(|best| summary.fx < best.fx)
+        {
+            self.best_run_index = Some(self.runs.len());
+        }
         self.runs.push(summary);
     }
 }
@@ -71,7 +77,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartState<T, B> {
 pub struct MultiStartSummary<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// The summary for each completed run.
     pub runs: Vec<MinimizationSummary<T, B>>,
-    /// The index of the best run in [`MultiStartSummary::runs`], if any runs completed.
+    /// The index of the best run with finite final parameters and objective value, if available.
     pub best_run_index: Option<usize>,
     /// The number of completed restarts, counting the first run separately.
     pub restart_count: usize,
@@ -140,7 +146,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> Debug for MultiStartSummary<T, B> {
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartSummary<T, B> {
-    /// Get the best run summary.
+    /// Get the best run with finite final parameters and objective value, if available.
     pub fn best(&self) -> Option<&MinimizationSummary<T, B>> {
         self.best_run_index.map(|index| &self.runs[index])
     }
@@ -238,9 +244,13 @@ pub const fn restart_seed(base_seed: u64, run_index: usize) -> u64 {
 /// Each run is created by `restart_factory`, and `restart_policy` decides whether the next run
 /// should be launched based on the current [`MultiStartState`].
 ///
+/// Every completed run is kept in order. A run is eligible for selection when its final
+/// parameters and objective value are finite. The lowest eligible objective wins regardless of
+/// optimizer termination status, and the earliest run wins objective ties.
+///
 /// # Errors
 ///
-/// Returns an error if any individual run created by `restart_factory` fails.
+/// Propagates errors returned by an individual run.
 pub fn minimize_multistart<P, U, E, A, S, F, R, T, B>(
     problem: &P,
     user_data: &U,
@@ -441,6 +451,102 @@ mod tests {
 
         assert_eq!(summary.completed_runs(), 2);
         assert_eq!(summary.restart_count, 1);
+    }
+
+    fn minimize_scores(
+        runs: &[(f64, f64)],
+        best_at_boundary: &[Option<usize>],
+    ) -> MultiStartSummary {
+        let mut factory = |run_index: usize, _state: &MultiStartState| {
+            let (x, fx) = runs[run_index];
+            let config = DummyConfig { x: [x].into(), fx };
+            (
+                DummyAlgorithm,
+                config.clone(),
+                config,
+                DummyAlgorithm::default_callbacks(),
+            )
+        };
+        let mut policy = |next_run: usize, state: &MultiStartState| {
+            let expected = best_at_boundary[next_run];
+            assert_eq!(state.best_index(), expected, "after {next_run} runs");
+            assert_eq!(
+                state.best().map(|run| run.fx),
+                expected.map(|index| runs[index].1)
+            );
+            next_run < runs.len()
+        };
+        minimize_multistart(&(), &(), &mut factory, &mut policy).unwrap()
+    }
+
+    #[test]
+    fn invalid_runs_cannot_win_and_equal_finite_scores_keep_the_first_run() {
+        let runs = [
+            (0.0, f64::NAN),
+            (1.0, f64::NEG_INFINITY),
+            (2.0, f64::INFINITY),
+            (f64::NAN, -100.0),
+            (4.0, 5.0),
+            (5.0, 0.0),
+            (6.0, -0.0),
+            (7.0, -f64::NAN),
+        ];
+        let summary = minimize_scores(
+            &runs,
+            &[
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(4),
+                Some(5),
+                Some(5),
+                Some(5),
+            ],
+        );
+
+        assert_eq!(summary.completed_runs(), runs.len());
+        assert_eq!(summary.restart_count, runs.len() - 1);
+        assert!(summary.runs[0].fx.is_nan());
+        assert_eq!(summary.best_run_index, Some(5));
+        assert_eq!(summary.best().unwrap().x.get(0), 5.0);
+    }
+
+    #[test]
+    fn all_invalid_runs_are_retained_without_selecting_a_best_run() {
+        let runs = [(0.0, f64::NEG_INFINITY), (f64::INFINITY, 0.0)];
+        let summary = minimize_scores(&runs, &[None, None, None]);
+
+        assert_eq!(summary.completed_runs(), 2);
+        assert_eq!(summary.restart_count, 1);
+        assert_eq!(summary.best_run_index, None);
+        assert!(summary.best().is_none());
+        let json = serde_json::to_value(&summary).unwrap();
+        assert!(json.get("best_run_index").unwrap().is_null());
+    }
+
+    #[test]
+    fn a_finite_endpoint_is_eligible_before_convergence() {
+        let mut converged = StatusMessage::default();
+        converged.succeed_with_message("converged");
+        let mut stopped = StatusMessage::default();
+        stopped.custom("step limit reached");
+
+        let mut state = MultiStartState::<f64>::new();
+        state.push(MinimizationSummary {
+            message: converged,
+            x: [3.0].into(),
+            fx: 5.0,
+            ..Default::default()
+        });
+        state.push(MinimizationSummary {
+            message: stopped,
+            x: [2.0].into(),
+            fx: 4.0,
+            ..Default::default()
+        });
+        assert_eq!(state.best_index(), Some(1));
     }
 
     #[test]
