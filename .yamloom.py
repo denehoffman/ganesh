@@ -80,7 +80,16 @@ rust_workflow = Workflow(
                 script('cargo clippy', name='Clippy'),
                 script('cargo test', name='Test'),
                 script('cargo test --features python', name='Test (python)'),
-                script('cargo check --all-features', name='Check all features'),
+                script(
+                    'sudo apt-get update',
+                    'sudo apt-get install -y --no-install-recommends libopenblas-dev',
+                    name='Install OpenBLAS',
+                ),
+                script(
+                    'cargo test --locked --all-features',
+                    name='Test all features',
+                    env={'RUSTFLAGS': '-l dylib=openblas', 'OPENBLAS_NUM_THREADS': '1'},
+                ),
             ],
         ),
     },
