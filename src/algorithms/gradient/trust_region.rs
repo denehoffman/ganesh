@@ -290,7 +290,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if the objective or derivatives fail to evaluate.
+    /// Returns an error for invalid initial geometry or a failed problem evaluation.
     pub fn run_steps<P, U, E>(
         &mut self,
         problem: &P,
@@ -298,13 +298,17 @@ where
         init: Vector<T, B>,
         config: TrustRegionConfig<T, B>,
         steps: usize,
-    ) -> Result<MinimizationResult<T, B>, E>
+    ) -> GaneshResult<MinimizationResult<T, B>, E>
     where
         P: Gradient<T, B, U, E>,
     {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.x = transformed.to_internal(&init);
-        (self.f, self.g, self.h) = transformed.evaluate_with_gradient_and_hessian(&self.x, args)?;
+        self.x = transformed
+            .initial_position(&init)
+            .map_err(GaneshError::with_evaluation_error)?;
+        (self.f, self.g, self.h) = transformed
+            .evaluate_with_gradient_and_hessian(&self.x, args)
+            .map_err(GaneshError::Evaluation)?;
         self.radius = config.initial_radius;
         self.max_radius = if config.max_radius > config.initial_radius {
             config.max_radius
@@ -327,7 +331,9 @@ where
             }
 
             let x_trial = self.x.add(&p);
-            let f_trial = transformed.evaluate(&x_trial, args)?;
+            let f_trial = transformed
+                .evaluate(&x_trial, args)
+                .map_err(GaneshError::Evaluation)?;
             evals.record_f();
             let rho = (self.f - f_trial) / predicted;
             let hits_boundary =
@@ -345,7 +351,9 @@ where
             }
 
             if rho > config.eta {
-                let (g_trial, h_trial) = transformed.gradient_with_hessian(&x_trial, args)?;
+                let (g_trial, h_trial) = transformed
+                    .gradient_with_hessian(&x_trial, args)
+                    .map_err(GaneshError::Evaluation)?;
                 evals.record_gh();
                 self.x = x_trial;
                 self.f = f_trial;
@@ -381,7 +389,13 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.x = transformed.to_internal(init);
+        self.x = match transformed.initial_position(init) {
+            Ok(position) => position,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         (self.f, self.g, self.h) = transformed.evaluate_with_gradient_and_hessian(&self.x, args)?;
         self.radius = config.initial_radius;
         self.max_radius = if config.max_radius > config.initial_radius {

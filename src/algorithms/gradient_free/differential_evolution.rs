@@ -205,13 +205,12 @@ where
         &mut self,
         problem: &TransformedProblem<'_, P, T, B>,
         args: &U,
-        init: &Vector<T, B>,
+        init: Vector<T, B>,
         config: &DifferentialEvolutionConfig<T, B>,
     ) -> Result<(), E>
     where
         P: CostFunction<T, B, U, E>,
     {
-        let init = problem.to_internal(init);
         let pop_size = if config.population_size == 0 {
             (10 * init.len()).max(4)
         } else {
@@ -298,7 +297,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if the objective fails to evaluate.
+    /// Returns an error for invalid initial geometry or a failed objective evaluation.
     pub fn run_steps<P, U, E>(
         &mut self,
         problem: &P,
@@ -306,16 +305,21 @@ where
         init: Vector<T, B>,
         config: DifferentialEvolutionConfig<T, B>,
         steps: usize,
-    ) -> Result<MinimizationResult<T, B>, E>
+    ) -> GaneshResult<MinimizationResult<T, B>, E>
     where
         P: CostFunction<T, B, U, E>,
     {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.initialize_population(&transformed, args, &init, &config)?;
+        let initial = transformed
+            .initial_position(&init)
+            .map_err(GaneshError::with_evaluation_error)?;
+        self.initialize_population(&transformed, args, initial, &config)
+            .map_err(GaneshError::Evaluation)?;
         let mut evals = EvalCounts::new(self.population.len(), 0, 0);
         if self.best.fx.is_finite() {
             for _ in 0..steps {
-                self.evolve_generation(&transformed, args, &config, &mut evals)?;
+                self.evolve_generation(&transformed, args, &config, &mut evals)
+                    .map_err(GaneshError::Evaluation)?;
             }
         }
 
@@ -346,7 +350,14 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.initialize_population(&transformed, args, init, config)?;
+        let position = match transformed.initial_position(init) {
+            Ok(position) => position,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
+        self.initialize_population(&transformed, args, position, config)?;
         status.evals.record_many_f(self.population.len());
         status.initialize(transformed.to_external(&self.best.x), self.best.fx);
         Ok(())

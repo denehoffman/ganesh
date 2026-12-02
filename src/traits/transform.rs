@@ -6,6 +6,15 @@ use crate::traits::{CostFunction, Gradient, GradientHessian, LogDensity, ValueGr
 use serde::Serialize;
 use std::marker::PhantomData;
 
+pub(crate) fn check_dimension(geometry: &str, actual: usize, expected: usize) -> GaneshResult<()> {
+    if actual != expected {
+        return Err(GaneshError::ConfigError(format!(
+            "expected {expected} coordinates for {geometry}, received {actual}"
+        )));
+    }
+    Ok(())
+}
+
 /// A differentiable coordinate transform used by linear-algebra-generic algorithms.
 pub trait Transform<T, B>: Send + Sync
 where
@@ -31,6 +40,26 @@ where
 
     /// Convert external coordinates to internal coordinates.
     fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B>;
+
+    /// Convert internal coordinates to external coordinates with geometry checks.
+    ///
+    /// Custom transforms with dimensional restrictions should override this method.
+    ///
+    /// # Errors
+    /// Returns a configuration error for incompatible input dimensions.
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        Ok(self.to_external(internal))
+    }
+
+    /// Convert external coordinates to internal coordinates with geometry checks.
+    ///
+    /// Custom transforms with dimensional restrictions should override this method.
+    ///
+    /// # Errors
+    /// Returns a configuration error for incompatible input dimensions.
+    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        Ok(self.to_internal(external))
+    }
 
     /// Jacobian of `to_external` at `internal`.
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B>;
@@ -102,6 +131,14 @@ where
         (**self).to_internal(external)
     }
 
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        (**self).try_to_external(internal)
+    }
+
+    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        (**self).try_to_internal(external)
+    }
+
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
         (**self).to_external_jacobian(internal)
     }
@@ -119,7 +156,7 @@ where
     }
 }
 
-/// Composition of two same-dimensional coordinate transforms.
+/// Composition of two coordinate transforms that share an intermediate coordinate space.
 #[derive(Clone, Debug)]
 pub struct TransformChain<Inner, Outer> {
     inner: Inner,
@@ -160,6 +197,16 @@ where
 
     fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
         self.inner.to_internal(&self.outer.to_internal(external))
+    }
+
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        let intermediate = self.inner.try_to_external(internal)?;
+        self.outer.try_to_external(&intermediate)
+    }
+
+    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        let intermediate = self.outer.try_to_internal(external)?;
+        self.inner.try_to_internal(&intermediate)
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -340,6 +387,16 @@ where
 
     fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
         self.canonicalize(external)
+    }
+
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("periodic transform", internal.len(), self.intervals.len())?;
+        Ok(self.to_external(internal))
+    }
+
+    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("periodic transform", external.len(), self.intervals.len())?;
+        Ok(self.to_internal(external))
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -662,6 +719,16 @@ where
         )
     }
 
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("bounds transform", internal.len(), self.bounds.len())?;
+        Ok(self.to_external(internal))
+    }
+
+    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("bounds transform", external.len(), self.bounds.len())?;
+        Ok(self.to_internal(external))
+    }
+
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
         let mut jacobian = Matrix::zeros(internal.len(), internal.len());
         for (index, bound) in self.bounds.iter().copied().enumerate() {
@@ -855,6 +922,16 @@ where
         )
     }
 
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("scale transform", internal.len(), self.multipliers.len())?;
+        Ok(self.to_external(internal))
+    }
+
+    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("scale transform", external.len(), self.multipliers.len())?;
+        Ok(self.to_internal(external))
+    }
+
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
         let mut jacobian = Matrix::zeros(internal.len(), internal.len());
         for index in 0..internal.len() {
@@ -911,6 +988,32 @@ where
             || external.clone(),
             |transform| transform.to_internal(external),
         )
+    }
+
+    /// Convert external coordinates with the transform's geometry checks.
+    ///
+    /// # Errors
+    /// Returns a configuration error for input dimensions rejected by the transform.
+    pub fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        self.transform.map_or_else(
+            || Ok(external.clone()),
+            |transform| transform.try_to_internal(external),
+        )
+    }
+
+    pub(crate) fn initial_position(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        if external.is_empty() {
+            return Err(GaneshError::ConfigError(
+                "the initial point must have at least one coordinate".into(),
+            ));
+        }
+        let internal = self.try_to_internal(external)?;
+        if internal.is_empty() {
+            return Err(GaneshError::ConfigError(
+                "the transformed initial point must have at least one coordinate".into(),
+            ));
+        }
+        Ok(internal)
     }
 
     /// Convert internal coordinates to external coordinates.

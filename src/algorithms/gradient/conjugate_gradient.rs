@@ -300,7 +300,13 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.x = transformed.to_internal(init);
+        self.x = match transformed.initial_position(init) {
+            Ok(position) => position,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         (self.fx, self.gradient) = transformed.evaluate_with_gradient(&self.x, args)?;
         self.direction = self.gradient.neg();
         self.line_search = config.line_search.clone();

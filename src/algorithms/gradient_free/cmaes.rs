@@ -680,7 +680,13 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.mean = transformed.to_internal(init);
+        self.mean = match transformed.initial_position(init) {
+            Ok(position) => position,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         let dimension = self.mean.len();
         self.covariance = Matrix::identity(dimension);
         self.path_c = Vector::zeros(dimension);

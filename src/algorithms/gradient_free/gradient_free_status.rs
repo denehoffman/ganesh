@@ -1,6 +1,7 @@
 use crate::{
     core::{EvalCounts, LinearAlgebra, NalgebraProvider, RealScalar, Vector},
-    traits::{ProgressStatus, Status, StatusMessage},
+    error::GaneshError,
+    traits::{ProgressStatus, Status, StatusMessage, StatusType},
 };
 use std::ops::ControlFlow;
 
@@ -52,7 +53,10 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
-        if self.message.success() {
+        if matches!(
+            self.message.status_type,
+            StatusType::Success | StatusType::Failed
+        ) {
             return ControlFlow::Break(());
         }
         if !self.fx.is_finite() {
@@ -73,6 +77,11 @@ where
         self.message.initialize();
         self.x = x;
         self.fx = fx;
+    }
+
+    pub(crate) fn reject_initial_geometry(&mut self, init: &Vector<T, B>, error: GaneshError) {
+        self.initialize(init.clone(), T::infinity());
+        self.message.fail_with_message(error.to_string());
     }
 
     /// Update the best position.

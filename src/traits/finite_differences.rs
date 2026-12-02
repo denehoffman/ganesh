@@ -2,43 +2,17 @@
 
 use super::{Bounds, GradientHessian, ScalarBound, ValueGradientHessian};
 use crate::core::{LinearAlgebra, Matrix, NalgebraProvider, RealScalar, Vector};
-use crate::error::GaneshResult;
+use crate::error::{FiniteDifferenceError, GaneshError, GaneshResult};
 use crate::traits::{CostFunction, Gradient};
 use std::borrow::Cow;
-
-/// Failure while evaluating an objective or differentiating it inside a box.
-#[derive(Debug, thiserror::Error)]
-pub enum FiniteDifferenceError<E> {
-    /// The objective callback failed.
-    #[error("objective evaluation failed: {0}")]
-    Evaluation(E),
-    /// The evaluation point has a different dimension than the box.
-    #[error("finite differences expected {expected} coordinates, got {actual}")]
-    Dimension {
-        /// Number of bounds.
-        expected: usize,
-        /// Number of coordinates in the evaluation point.
-        actual: usize,
-    },
-    /// A coordinate is nonfinite or outside its box.
-    #[error("coordinate {index} is nonfinite or outside its finite-difference bounds")]
-    InvalidCoordinate {
-        /// Zero-based coordinate index.
-        index: usize,
-    },
-    /// A coordinate has no distinct, finite probe inside its box.
-    #[error("no representable finite-difference probe for coordinate {index}")]
-    NoFeasibleProbe {
-        /// Zero-based coordinate index.
-        index: usize,
-    },
-}
 
 /// Adapt a value-only objective to feasible numerical gradients and Hessians.
 ///
 /// The box is expressed in the coordinates received by the objective. Configure
 /// the solver's constraints separately. The adapter checks evaluation points and
 /// uses one-sided differences when a centered stencil would leave the box.
+/// Adapter failures use [`GaneshError::FiniteDifference`]. Errors from the
+/// wrapped objective use [`GaneshError::Evaluation`].
 ///
 /// ```
 /// use ganesh::{
@@ -88,7 +62,7 @@ where
         })
     }
 
-    fn validate<E>(&self, x: &Vector<T, B>) -> Result<(), FiniteDifferenceError<E>> {
+    fn validate(&self, x: &Vector<T, B>) -> Result<(), FiniteDifferenceError> {
         let bounds = self.bounds.bounds();
         if x.len() != bounds.len() {
             return Err(FiniteDifferenceError::Dimension {
@@ -111,7 +85,7 @@ where
         x: &Vector<T, B>,
         args: &U,
         mut base: Option<T>,
-    ) -> Result<Vector<T, B>, FiniteDifferenceError<E>>
+    ) -> GaneshResult<Vector<T, B>, E>
     where
         P: CostFunction<T, B, U, E>,
     {
@@ -125,7 +99,7 @@ where
                 work.set(index, probe);
                 self.problem
                     .evaluate(&work, args)
-                    .map_err(FiniteDifferenceError::Evaluation)
+                    .map_err(GaneshError::Evaluation)
             })?;
             work.set(index, center);
             gradient.set(index, values.derivative(|value| *value));
@@ -138,7 +112,7 @@ where
         x: &Vector<T, B>,
         args: &U,
         gradient: Option<&Vector<T, B>>,
-    ) -> Result<Matrix<T, B>, FiniteDifferenceError<E>>
+    ) -> GaneshResult<Matrix<T, B>, E>
     where
         P: CostFunction<T, B, U, E>,
     {
@@ -164,52 +138,40 @@ where
     }
 }
 
-impl<P, T, B, U, E> CostFunction<T, B, U, FiniteDifferenceError<E>>
-    for BoundedFiniteDifferences<'_, P, T, B>
+impl<P, T, B, U, E> CostFunction<T, B, U, GaneshError<E>> for BoundedFiniteDifferences<'_, P, T, B>
 where
     T: RealScalar,
     B: LinearAlgebra<T>,
     P: CostFunction<T, B, U, E>,
 {
-    fn evaluate(&self, x: &Vector<T, B>, args: &U) -> Result<T, FiniteDifferenceError<E>> {
+    fn evaluate(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E> {
         self.validate(x)?;
         self.problem
             .evaluate(x, args)
-            .map_err(FiniteDifferenceError::Evaluation)
+            .map_err(GaneshError::Evaluation)
     }
 
-    fn is_recoverable_trial_error(&self, error: &FiniteDifferenceError<E>) -> bool {
+    fn is_recoverable_trial_error(&self, error: &GaneshError<E>) -> bool {
         match error {
-            FiniteDifferenceError::Evaluation(error) => {
-                self.problem.is_recoverable_trial_error(error)
-            }
-            FiniteDifferenceError::InvalidCoordinate { .. } => true,
+            GaneshError::Evaluation(error) => self.problem.is_recoverable_trial_error(error),
+            GaneshError::FiniteDifference(FiniteDifferenceError::InvalidCoordinate { .. }) => true,
             _ => false,
         }
     }
 }
 
-impl<P, T, B, U, E> Gradient<T, B, U, FiniteDifferenceError<E>>
-    for BoundedFiniteDifferences<'_, P, T, B>
+impl<P, T, B, U, E> Gradient<T, B, U, GaneshError<E>> for BoundedFiniteDifferences<'_, P, T, B>
 where
     T: RealScalar,
     B: LinearAlgebra<T>,
     P: CostFunction<T, B, U, E>,
 {
-    fn gradient(
-        &self,
-        x: &Vector<T, B>,
-        args: &U,
-    ) -> Result<Vector<T, B>, FiniteDifferenceError<E>> {
+    fn gradient(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<Vector<T, B>, E> {
         self.validate(x)?;
         self.numerical_gradient(x, args, None)
     }
 
-    fn hessian(
-        &self,
-        x: &Vector<T, B>,
-        args: &U,
-    ) -> Result<Matrix<T, B>, FiniteDifferenceError<E>> {
+    fn hessian(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<Matrix<T, B>, E> {
         self.validate(x)?;
         self.numerical_hessian(x, args, None)
     }
@@ -218,7 +180,7 @@ where
         &self,
         x: &Vector<T, B>,
         args: &U,
-    ) -> Result<(T, Vector<T, B>), FiniteDifferenceError<E>> {
+    ) -> GaneshResult<(T, Vector<T, B>), E> {
         let value = self.evaluate(x, args)?;
         Ok((value, self.numerical_gradient(x, args, Some(value))?))
     }
@@ -227,7 +189,7 @@ where
         &self,
         x: &Vector<T, B>,
         args: &U,
-    ) -> Result<GradientHessian<T, B>, FiniteDifferenceError<E>> {
+    ) -> GaneshResult<GradientHessian<T, B>, E> {
         let gradient = self.gradient(x, args)?;
         let hessian = self.numerical_hessian(x, args, Some(&gradient))?;
         Ok((gradient, hessian))
@@ -237,7 +199,7 @@ where
         &self,
         x: &Vector<T, B>,
         args: &U,
-    ) -> Result<ValueGradientHessian<T, B>, FiniteDifferenceError<E>> {
+    ) -> GaneshResult<ValueGradientHessian<T, B>, E> {
         let (value, gradient) = self.evaluate_with_gradient(x, args)?;
         let hessian = self.numerical_hessian(x, args, Some(&gradient))?;
         Ok((value, gradient, hessian))

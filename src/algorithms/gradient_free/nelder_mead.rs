@@ -5,6 +5,7 @@ use crate::core::{
     Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
+use crate::traits::transform::check_dimension;
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, CostFunction, Status, SupportsParameterNames, Terminator,
     Transform, TransformedProblem,
@@ -275,9 +276,10 @@ where
 
     /// Use a caller-supplied simplex expressed in external coordinates.
     ///
+    /// The simplex must have one more vertex than the internal dimension, checked at startup.
+    ///
     /// # Errors
-    /// Returns a configuration error unless the simplex contains exactly `dimension + 1`
-    /// same-dimensional vertices.
+    /// Returns a configuration error for an empty simplex or inconsistent vertex lengths.
     pub fn with_initial_simplex(mut self, simplex: Vec<Vector<T, B>>) -> GaneshResult<Self> {
         let Some(first) = simplex.first() else {
             return Err(GaneshError::ConfigError(
@@ -285,12 +287,6 @@ where
             ));
         };
         let dimension = first.len();
-        if simplex.len() != dimension + 1 {
-            return Err(GaneshError::ConfigError(format!(
-                "custom simplex requires exactly dimension + 1 vertices (received {} for dimension {dimension})",
-                simplex.len()
-            )));
-        }
         if simplex.iter().any(|vertex| vertex.len() != dimension) {
             return Err(GaneshError::ConfigError(
                 "custom simplex vertices must have the same dimension".to_string(),
@@ -552,11 +548,45 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let origin = transformed.to_internal(init);
+        let geometry = transformed.initial_position(init).and_then(|origin| {
+            let simplex = config
+                .initial_simplex
+                .as_ref()
+                .map(|vertices| {
+                    let expected = origin.len() + 1;
+                    if vertices.len() != expected {
+                        return Err(GaneshError::ConfigError(format!(
+                            "custom simplex requires {expected} vertices, received {}",
+                            vertices.len()
+                        )));
+                    }
+                    vertices
+                        .iter()
+                        .map(|vertex| {
+                            check_dimension("custom simplex vertex", vertex.len(), init.len())?;
+                            let internal = transformed.try_to_internal(vertex)?;
+                            check_dimension(
+                                "transformed simplex vertex",
+                                internal.len(),
+                                origin.len(),
+                            )?;
+                            Ok(internal)
+                        })
+                        .collect::<GaneshResult<Vec<_>>>()
+                })
+                .transpose()?;
+            Ok((origin, simplex))
+        });
+        let (origin, simplex) = match geometry {
+            Ok(geometry) => geometry,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         self.simplex.clear();
-        if let Some(simplex) = config.initial_simplex.as_ref() {
+        if let Some(simplex) = simplex {
             for vertex in simplex {
-                let vertex = transformed.to_internal(vertex);
                 self.simplex
                     .push(Self::evaluate(&transformed, vertex, args, status)?);
             }

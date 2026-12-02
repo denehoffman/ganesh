@@ -3,6 +3,7 @@ use crate::{
         EvalCounts, LinearAlgebra, Matrix, NalgebraProvider, PseudoInverse, RealScalar,
         Uncertainty, UncertaintyFailure, Vector,
     },
+    error::GaneshError,
     traits::{ProgressStatus, Status, StatusMessage, StatusType},
 };
 use std::ops::ControlFlow;
@@ -85,6 +86,11 @@ where
         self.message.initialize();
         self.x = x;
         self.fx = fx;
+    }
+
+    pub(crate) fn reject_initial_geometry(&mut self, init: &Vector<T, B>, error: GaneshError) {
+        self.initialize(init.clone(), T::infinity());
+        self.message.fail_with_message(error.to_string());
     }
 
     /// Update the current position and objective value.
