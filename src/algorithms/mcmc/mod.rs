@@ -284,7 +284,7 @@ mod transition_tests {
     use crate::core::{utils::sample_standard_normal, Callbacks, MaxSteps};
     use crate::traits::{LogDensity, PeriodicTransform};
     use crate::Bounds;
-    use std::convert::Infallible;
+    use std::{cell::Cell, convert::Infallible};
 
     struct StandardNormal;
 
@@ -292,6 +292,66 @@ mod transition_tests {
         fn log_density(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
             Ok(-0.5 * x.dot(x))
         }
+    }
+
+    struct GuardedNormal {
+        calls: Cell<usize>,
+        limit: usize,
+    }
+
+    impl GuardedNormal {
+        const fn new(limit: usize) -> Self {
+            Self {
+                calls: Cell::new(0),
+                limit,
+            }
+        }
+    }
+
+    impl LogDensity<f64, crate::NalgebraProvider, (), &'static str> for GuardedNormal {
+        fn log_density(&self, x: &Vector, _: &()) -> Result<f64, &'static str> {
+            let calls = self.calls.get() + 1;
+            self.calls.set(calls);
+            if calls > self.limit {
+                return Err("the sampler exceeded the evaluation guard");
+            }
+            Ok(-0.5 * x.dot(x))
+        }
+    }
+
+    #[test]
+    fn aies_default_run_stops_at_the_default_step_limit() {
+        let init = AIESInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
+        let steps = MaxSteps::default().0;
+        let problem = GuardedNormal::new(3 * (steps + 1));
+        let summary = AIES::<f64>::default()
+            .process_default(&problem, &(), init)
+            .unwrap();
+        assert!(summary.message.success());
+        assert_eq!(summary.dimension, (3, steps + 1, 1));
+        assert_eq!(summary.evals.f(), 3 * (steps + 1));
+    }
+
+    #[test]
+    fn ess_default_callbacks_limit_steps_with_rolling_storage() {
+        let init = ESSInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
+        let steps = MaxSteps::default().0;
+        let shrink_limit = 24;
+        let problem = GuardedNormal::new(3 + 3 * steps * (2 * shrink_limit + 2));
+        let config = ESSConfig::default()
+            .with_max_shrink_steps(shrink_limit)
+            .unwrap()
+            .with_chain_storage(ChainStorageMode::Rolling { window: 2 });
+        let summary = ESS::<f64>::default()
+            .process_with_default_callbacks(&problem, &(), init, config)
+            .unwrap();
+        assert!(summary.message.success());
+        assert_eq!(
+            summary.message.text_or_empty(),
+            format!("Maximum number of steps reached ({steps})")
+        );
+        assert_eq!(summary.dimension, (3, 2, 1));
+        assert!(summary.evals.f() >= 3 * (steps + 1));
     }
 
     #[test]
