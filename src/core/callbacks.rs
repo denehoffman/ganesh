@@ -96,7 +96,16 @@ where
         self.0.insert(0, CallbackLike::Observer(Box::new(observer)));
         self
     }
-    /// Runs all of the contained [`Terminator`]s and [`Observer`]s and returns [`ControlFlow::Break`] if any of the terminators return [`ControlFlow::Break`].
+
+    /// Run the terminators' start checks in order, stopping at the first break.
+    pub fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.0.iter_mut().try_for_each(|callback| match callback {
+            CallbackLike::Terminator(terminator) => terminator.check_on_start(next_step, status),
+            CallbackLike::Observer(_) => ControlFlow::Continue(()),
+        })
+    }
+
+    /// Run the callbacks after a step in order, stopping at the first break.
     pub fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -117,7 +126,10 @@ where
     }
 }
 
-/// A [`Terminator`] which terminates the algorithm after a number of steps.
+/// A [`Terminator`] that limits the total number of algorithm steps, including checkpointed steps.
+///
+/// A limit of zero allows initialization and postprocessing without running an algorithm step.
+/// These phases can evaluate the problem independently of the step limit.
 #[derive(Copy, Clone)]
 pub struct MaxSteps(pub usize);
 impl Default for MaxSteps {
@@ -125,11 +137,26 @@ impl Default for MaxSteps {
         Self(4000)
     }
 }
+impl MaxSteps {
+    fn check_completed_steps(&self, completed: usize, status: &mut impl Status) -> ControlFlow<()> {
+        if completed >= self.0 {
+            status
+                .set_message()
+                .custom(format!("Maximum number of steps reached ({})", self.0));
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+}
 impl<A, P, S, U, E, C> Terminator<A, P, S, U, E, C> for MaxSteps
 where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.check_completed_steps(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -139,13 +166,7 @@ where
         _args: &U,
         _config: &C,
     ) -> ControlFlow<()> {
-        if current_step >= self.0.saturating_sub(1) {
-            status
-                .set_message()
-                .custom(format!("Maximum number of steps reached ({})", self.0));
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
+        self.check_completed_steps(current_step.saturating_add(1), status)
     }
 }
 

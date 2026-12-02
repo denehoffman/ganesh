@@ -12,7 +12,14 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
-    /// A termination check which is called on each step of an [`Algorithm`](`crate::traits::Algorithm`).
+    /// Check whether to stop after initialization or checkpoint restore, before the first step.
+    ///
+    /// `next_step` is the number of steps already completed, including those in a checkpoint.
+    fn check_on_start(&mut self, _next_step: usize, _status: &mut S) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    /// Check termination after a completed step. `current_step` is that step's zero-based index.
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -30,6 +37,10 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.borrow_mut().check_on_start(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -55,6 +66,10 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.write().check_on_start(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -74,6 +89,10 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.lock().check_on_start(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -93,6 +112,10 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.borrow_mut().check_on_start(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -118,6 +141,10 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.write().check_on_start(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,
@@ -137,6 +164,10 @@ where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
 {
+    fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
+        self.lock().check_on_start(next_step, status)
+    }
+
     fn check_for_termination(
         &mut self,
         current_step: usize,

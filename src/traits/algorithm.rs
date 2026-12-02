@@ -80,11 +80,10 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
 
     /// Process the given problem using this [`Algorithm`].
     ///
-    /// This method first runs [`Algorithm::initialize`], then runs [`Algorithm::step`] in a loop,
-    /// terminating if any supplied [`Terminator`](crate::traits::Terminator)s return
-    /// [`ControlFlow::Break`](`std::ops::ControlFlow::Break`). Finally, regardless of convergence,
-    /// [`Algorithm::postprocessing`] is called. [`Algorithm::summarize`] is called to create a
-    /// summary of the [`Algorithm`]'s state.
+    /// This method runs [`Algorithm::initialize`] and checks status invariants and the
+    /// [`Terminator::check_on_start`](crate::traits::Terminator::check_on_start) hooks before
+    /// the first step. After each step it checks invariants and runs the step callbacks.
+    /// After termination it runs [`Algorithm::postprocessing`] and [`Algorithm::summarize`].
     ///
     /// # Errors
     ///
@@ -106,37 +105,15 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
         let mut status = S::default();
         let mut cbs: Callbacks<Self, P, S, U, E, Self::Config> = callbacks.into();
         self.initialize(problem, &mut status, args, &init, &config)?;
-        if status.check_invariants().is_break() {
-            self.postprocessing(problem, &mut status, args, &config)?;
-            return self.summarize(0, problem, &status, args, &init, &config);
-        }
-        let mut current_step = 0;
-        loop {
-            self.step(current_step, problem, &mut status, args, &config)?;
-
-            if status.check_invariants().is_break() {
-                break;
-            }
-
-            if cbs
-                .check_for_termination(current_step, self, problem, &mut status, args, &config)
-                .is_break()
-            {
-                break;
-            }
-            current_step += 1;
-        }
+        let current_step =
+            run_until_terminated(self, problem, args, &config, &mut status, &mut cbs, 0)?;
         self.postprocessing(problem, &mut status, args, &config)?;
         self.summarize(current_step, problem, &status, args, &init, &config)
     }
 
     /// Process the given problem using this [`Algorithm`] and the algorithm's default callbacks.
     ///
-    /// This method first runs [`Algorithm::initialize`], then runs [`Algorithm::step`] in a loop,
-    /// terminating if any of the [`Algorithm::default_callbacks`] return
-    /// [`ControlFlow::Break`](`std::ops::ControlFlow::Break`). Finally, regardless of convergence,
-    /// [`Algorithm::postprocessing`] is called. [`Algorithm::summarize`] is called to create a
-    /// summary of the [`Algorithm`]'s state.
+    /// Uses the same lifecycle as [`Algorithm::process`].
     ///
     /// # Errors
     ///
@@ -193,6 +170,38 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     }
 }
 
+/// Run the shared step loop after initialization or checkpoint restore.
+pub(super) fn run_until_terminated<A, P, S, U, E>(
+    algorithm: &mut A,
+    problem: &P,
+    args: &U,
+    config: &A::Config,
+    status: &mut S,
+    callbacks: &mut Callbacks<A, P, S, U, E, A::Config>,
+    mut current_step: usize,
+) -> Result<usize, E>
+where
+    S: Status,
+    A: Algorithm<P, S, U, E>,
+{
+    if status.check_invariants().is_break()
+        || callbacks.check_on_start(current_step, status).is_break()
+    {
+        return Ok(current_step);
+    }
+    loop {
+        algorithm.step(current_step, problem, status, args, config)?;
+        if status.check_invariants().is_break()
+            || callbacks
+                .check_for_termination(current_step, algorithm, problem, status, args, config)
+                .is_break()
+        {
+            return Ok(current_step);
+        }
+        current_step += 1;
+    }
+}
+
 /// A trait for algorithm configs which can propagate parameter names into summaries.
 pub trait SupportsParameterNames
 where
@@ -219,9 +228,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::{StatusMessage, StatusType};
+    use crate::{
+        core::{MaxSteps, ProgressObserver},
+        traits::{CheckpointableAlgorithm, StatusMessage, StatusType},
+    };
     use serde::{Deserialize, Serialize};
-    use std::{convert::Infallible, ops::ControlFlow};
+    use std::{cell::RefCell, convert::Infallible, ops::ControlFlow, rc::Rc};
 
     #[derive(Clone, Default, Serialize, Deserialize)]
     struct InvariantStatus {
@@ -252,9 +264,13 @@ mod tests {
         }
     }
 
+    impl crate::traits::ProgressStatus for InvariantStatus {}
+
     #[derive(Default)]
     struct InvariantAlgorithm {
+        initializations: usize,
         steps: usize,
+        finalizations: usize,
     }
 
     #[derive(Clone, Copy)]
@@ -276,6 +292,7 @@ mod tests {
             _init: &Self::Init,
             config: &Self::Config,
         ) -> Result<(), Infallible> {
+            self.initializations += 1;
             status.message.initialize();
             status.invalid = config.fail_after_initialize;
             Ok(())
@@ -295,6 +312,17 @@ mod tests {
             Ok(())
         }
 
+        fn postprocessing(
+            &mut self,
+            _problem: &(),
+            _status: &mut InvariantStatus,
+            _args: &(),
+            _config: &Self::Config,
+        ) -> Result<(), Infallible> {
+            self.finalizations += 1;
+            Ok(())
+        }
+
         fn summarize(
             &self,
             _current_step: usize,
@@ -308,6 +336,72 @@ mod tests {
         }
     }
 
+    impl CheckpointableAlgorithm<(), InvariantStatus> for InvariantAlgorithm {
+        type Checkpoint = (InvariantStatus, usize);
+
+        fn checkpoint(&self, status: &InvariantStatus, next_step: usize) -> Self::Checkpoint {
+            (status.clone(), next_step)
+        }
+
+        fn restore(
+            &mut self,
+            checkpoint: &Self::Checkpoint,
+            _config: &Self::Config,
+        ) -> (InvariantStatus, usize) {
+            checkpoint.clone()
+        }
+    }
+
+    #[test]
+    fn zero_step_budget_initializes_and_finalizes_without_observing_a_step() {
+        let mut algorithm = InvariantAlgorithm::default();
+        let config = InvariantConfig {
+            fail_after_initialize: false,
+            fail_after_step: false,
+        };
+        let observer = Rc::new(RefCell::new(ProgressObserver::default()));
+        let callbacks = Callbacks::empty()
+            .with_observer(observer.clone())
+            .with_terminator(Rc::new(RefCell::new(MaxSteps(0))));
+        let (steps, message) = algorithm.process(&(), &(), (), config, callbacks).unwrap();
+
+        assert_eq!(steps, 0);
+        assert_eq!(algorithm.initializations, 1);
+        assert_eq!(algorithm.finalizations, 1);
+        assert_eq!(observer.borrow().emitted_lines(), 0);
+        assert_eq!(message.text(), Some("Maximum number of steps reached (0)"));
+    }
+
+    #[test]
+    fn resume_counts_saved_steps_toward_the_budget() {
+        let config = InvariantConfig {
+            fail_after_initialize: false,
+            fail_after_step: false,
+        };
+        for (limit, new_steps) in [(0, 0), (3, 0), (4, 0), (5, 1), (6, 2)] {
+            let mut algorithm = InvariantAlgorithm::default();
+            let checkpoint = algorithm.checkpoint(&InvariantStatus::default(), 4);
+            let (steps, message) = algorithm
+                .process_from_checkpoint(
+                    &(),
+                    &(),
+                    (),
+                    config,
+                    &checkpoint,
+                    Callbacks::empty().with_terminator(MaxSteps(limit)),
+                )
+                .unwrap();
+
+            assert_eq!(steps, new_steps, "budget {limit}");
+            assert_eq!(algorithm.initializations, 0);
+            assert_eq!(algorithm.finalizations, 1);
+            assert_eq!(
+                message.text_or_empty(),
+                format!("Maximum number of steps reached ({limit})")
+            );
+        }
+    }
+
     #[test]
     fn process_checks_status_invariants_after_initialize() {
         let mut algorithm = InvariantAlgorithm::default();
@@ -317,7 +411,13 @@ mod tests {
         };
 
         let (steps, message) = algorithm
-            .process(&(), &(), (), config, Callbacks::empty())
+            .process(
+                &(),
+                &(),
+                (),
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(0)),
+            )
             .unwrap();
 
         assert_eq!(steps, 0);
@@ -334,7 +434,13 @@ mod tests {
         };
 
         let (steps, message) = algorithm
-            .process(&(), &(), (), config, Callbacks::empty())
+            .process(
+                &(),
+                &(),
+                (),
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
             .unwrap();
 
         assert_eq!(steps, 1);
