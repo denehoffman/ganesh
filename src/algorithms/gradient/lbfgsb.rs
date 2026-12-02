@@ -139,7 +139,7 @@ lbfgsb_terminator!(
 /// Controls final Hessian/error estimation for linear-algebra-generic L-BFGS-B.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LBFGSBErrorMode {
-    /// Evaluate the problem Hessian after optimization.
+    /// Estimate covariance from the objective Hessian in the reported parameter coordinates.
     #[default]
     ExactHessian,
     /// Skip final Hessian and covariance estimation.
@@ -1041,7 +1041,8 @@ where
     ) -> Result<(), E> {
         if config.error_mode == LBFGSBErrorMode::ExactHessian {
             let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-            let hessian = transformed.hessian(&self.x, args)?;
+            let external = transformed.to_external(&self.x);
+            let (_, hessian) = problem.gradient_with_hessian(&external, args)?;
             status.evals.record_h();
             status.set_hess(hessian);
         }
@@ -1391,6 +1392,30 @@ mod tests {
         fn hessian(&self, _x: &Vector<T, B>, _: &()) -> Result<Matrix<T, B>, Infallible> {
             Ok(Matrix::identity(2).scale(T::literal(2.0)))
         }
+    }
+
+    #[test]
+    fn lbfgsb_reports_the_same_external_covariance_after_scaling() {
+        let unscaled = LBFGSB::<f64>::default()
+            .process_default(&ShiftedQuadratic, &(), [1.0, 0.0])
+            .unwrap();
+        let scaled = LBFGSB::<f64>::default()
+            .process_with_default_callbacks(
+                &ShiftedQuadratic,
+                &(),
+                [1.0, 0.0],
+                LBFGSBConfig::default()
+                    .with_transform(ScaleTransform::from_parameter_scales([10.0, 0.5]).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+
+        assert!(unscaled.message.success() && scaled.message.success());
+        assert!(scaled.x.sub(&unscaled.x).norm() < 1e-10);
+        assert_eq!(unscaled.covariance, Matrix::identity(2).scale(0.5));
+        assert_eq!(scaled.covariance, unscaled.covariance);
+        assert_eq!(scaled.std, unscaled.std);
+        assert_eq!(scaled.evals.h(), 1);
     }
 
     #[test]
