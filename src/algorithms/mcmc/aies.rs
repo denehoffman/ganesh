@@ -91,7 +91,7 @@ where
         let retain = match self.chain_storage {
             ChainStorageMode::Full | ChainStorageMode::Rolling { .. } => true,
             ChainStorageMode::Sampled { keep_every, .. } => {
-                keep_every != 0 && self.chain_steps % keep_every == 0
+                keep_every != 0 && self.chain_steps.is_multiple_of(keep_every)
             }
         };
         if !retain {

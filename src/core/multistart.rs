@@ -35,12 +35,12 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartState<T, B> {
     }
 
     /// Get the number of completed runs.
-    pub fn completed_runs(&self) -> usize {
+    pub const fn completed_runs(&self) -> usize {
         self.runs.len()
     }
 
     /// Get the number of completed restarts, counting the first run separately.
-    pub fn restart_count(&self) -> usize {
+    pub const fn restart_count(&self) -> usize {
         self.runs.len().saturating_sub(1)
     }
 
@@ -146,7 +146,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartSummary<T, B> {
     }
 
     /// Get the number of completed runs.
-    pub fn completed_runs(&self) -> usize {
+    pub const fn completed_runs(&self) -> usize {
         self.runs.len()
     }
 }
