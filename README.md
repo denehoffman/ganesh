@@ -297,6 +297,10 @@ Transforms can be composed in application order with [`Transform::then`](https:/
 
 ### Sampling with transforms
 
+AIES and ESS default callbacks limit a run to 4,000 ensemble steps. For a different budget,
+call `process` with a fresh callback set containing `MaxSteps(n)`. ESS also has a separate
+`with_max_shrink_steps` setting for the slice search within each ensemble step.
+
 AIES and ESS take a `LogDensity` defined with respect to the external coordinates.
 They sample in internal coordinates by adding the log absolute Jacobian determinant
 of the transform and report draws in external coordinates. Remove any Jacobian

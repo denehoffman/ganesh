@@ -2,7 +2,7 @@
 
 use crate::algorithms::mcmc::{centered_walkers, ensemble_groups, ChainStorageMode};
 use crate::core::{
-    utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary,
+    utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary, MaxSteps,
     NalgebraProvider, RandomScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
@@ -614,14 +614,13 @@ where
     fn reset(&mut self) {}
 
     fn default_callbacks() -> Callbacks<Self, P, EnsembleStatus<T, B>, U, E, Self::Config> {
-        Callbacks::empty()
+        Callbacks::empty().with_terminator(MaxSteps::default())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::MaxSteps;
     use std::convert::Infallible;
 
     struct StandardNormal;

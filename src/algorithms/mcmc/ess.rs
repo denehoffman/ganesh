@@ -6,8 +6,8 @@ use crate::algorithms::mcmc::{
     aies::validate_walkers, centered_walkers, ensemble_groups, ChainStorageMode, EnsembleStatus,
 };
 use crate::core::{
-    utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, NalgebraProvider,
-    RandomScalar, Vector,
+    utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, MaxSteps,
+    NalgebraProvider, RandomScalar, Vector,
 };
 use crate::traits::{Algorithm, LogDensity, SupportsParameterNames, Transform, TransformedProblem};
 use fastrand::Rng;
@@ -514,6 +514,9 @@ where
 
     /// Limit bracket expansions and shrink evaluations per walker in each ensemble step.
     /// A zero limit permits no shrink evaluations and stops the run at the first step.
+    #[deprecated(
+        note = "Use with_max_shrink_steps for slice searches or a MaxSteps callback for ensemble steps"
+    )]
     pub const fn with_max_steps(mut self, steps: usize) -> Self {
         self.max_shrink_steps = steps;
         self
@@ -912,14 +915,13 @@ where
     }
 
     fn default_callbacks() -> Callbacks<Self, P, EnsembleStatus<T, B>, U, E, Self::Config> {
-        Callbacks::empty()
+        Callbacks::empty().with_terminator(MaxSteps::default())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::MaxSteps;
     use crate::traits::StatusType;
     use std::convert::Infallible;
 
@@ -1052,7 +1054,8 @@ mod tests {
         let names = vec!["x".to_string(), "y".to_string()];
         let config = ESSConfig::default()
             .with_parameter_names(["x", "y"])
-            .with_max_steps(100)
+            .with_max_shrink_steps(100)
+            .unwrap()
             .with_moves([
                 ESSMove::differential(0.4),
                 ESSMove::gaussian(0.4),
