@@ -304,7 +304,7 @@ where
         let mut sorted = values.to_vec();
         sorted.sort_by(|left, right| left.total_cmp(right));
         let middle = sorted.len() / 2;
-        if sorted.len() % 2 == 0 {
+        if sorted.len().is_multiple_of(2) {
             (sorted[middle - 1] + sorted[middle]) / T::literal(2.0)
         } else {
             sorted[middle]

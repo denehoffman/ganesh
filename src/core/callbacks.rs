@@ -228,7 +228,7 @@ impl ProgressObserver {
     }
 
     const fn should_emit(&self, current_step: usize) -> bool {
-        current_step % self.interval == 0
+        current_step.is_multiple_of(self.interval)
     }
 }
 

@@ -194,15 +194,17 @@ a standalone `uv` script whose Python dependencies are pinned inline.
 
 ## Python Bindings for Downstream Crates
 
-Enable Ganesh's helper feature alongside PyO3 in the downstream extension crate:
+Enable the `python` feature alongside PyO3 0.30 in the downstream extension crate. Use Python
+3.9 or later and `numpy` 0.30 if the extension also depends directly on the Rust NumPy bindings.
+For example, an extension crate next to a ganesh checkout can use the following dependencies.
 
 ```toml
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-ganesh = { version = "0.27", features = ["python"] }
-pyo3 = { version = "0.29", features = ["extension-module"] }
+ganesh = { path = "../ganesh", features = ["python"] }
+pyo3 = { version = "0.30.1", features = ["extension-module"] }
 ```
 
 Re-export the declarative submodule from the downstream module. This preserves PyO3's

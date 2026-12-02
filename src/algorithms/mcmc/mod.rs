@@ -189,7 +189,7 @@ where
         let sweeps = status.chain_steps;
         if self.n_check == 0
             || sweeps == 0
-            || sweeps % self.n_check != 0
+            || !sweeps.is_multiple_of(self.n_check)
             || !(0.0..1.0).contains(&self.discard)
             || !self.dtau_threshold.is_finite()
             || self.dtau_threshold <= 0.0
