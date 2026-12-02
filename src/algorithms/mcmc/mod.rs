@@ -494,10 +494,10 @@ mod transition_tests {
             )
             .unwrap();
         for summary in [aies, ess] {
-            assert_eq!(
-                summary.message.text(),
-                Some("transform does not support sampling densities")
-            );
+            assert!(summary
+                .message
+                .text_or_empty()
+                .contains("transform does not support sampling densities"));
             assert!(matches!(
                 summary.message.status_type,
                 crate::traits::StatusType::Failed

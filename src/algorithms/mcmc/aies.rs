@@ -5,6 +5,8 @@ use crate::core::{
     utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary,
     NalgebraProvider, RandomScalar, Vector,
 };
+use crate::error::{GaneshError, GaneshResult};
+use crate::traits::transform::check_dimension;
 use crate::traits::{
     Algorithm, LogDensity, ProgressStatus, Status, StatusMessage, StatusType,
     SupportsParameterNames, Transform, TransformedProblem,
@@ -50,6 +52,59 @@ where
     }
 }
 
+struct InitialWalker<T: RandomScalar, B: LinearAlgebra<T>> {
+    internal: Vector<T, B>,
+    external: Vector<T, B>,
+    log_jacobian: Option<T>,
+}
+
+impl<T: RandomScalar, B: LinearAlgebra<T>> InitialWalker<T, B> {
+    fn prepare(
+        point: &Vector<T, B>,
+        transform: Option<&dyn Transform<T, B>>,
+    ) -> GaneshResult<Self> {
+        if !point.all_finite() {
+            return Err(GaneshError::ConfigError(
+                "coordinates must be finite".into(),
+            ));
+        }
+        let Some(transform) = transform else {
+            return Ok(Self {
+                internal: point.clone(),
+                external: point.clone(),
+                log_jacobian: None,
+            });
+        };
+        let internal = transform.try_to_internal(point)?;
+        check_dimension("internal sampling coordinates", internal.len(), point.len())?;
+        if !internal.all_finite() {
+            return Err(GaneshError::ConfigError(
+                "internal sampling coordinates must be finite".into(),
+            ));
+        }
+        let log_jacobian = transform.log_abs_det_jacobian(&internal).ok_or_else(|| {
+            GaneshError::ConfigError("transform does not support sampling densities".into())
+        })?;
+        if !log_jacobian.is_finite() {
+            return Err(GaneshError::ConfigError(
+                "sampling log Jacobian must be finite".into(),
+            ));
+        }
+        let external = transform.try_to_external(&internal)?;
+        check_dimension("external sampling coordinates", external.len(), point.len())?;
+        if !external.all_finite() {
+            return Err(GaneshError::ConfigError(
+                "external sampling coordinates must be finite".into(),
+            ));
+        }
+        Ok(Self {
+            internal,
+            external,
+            log_jacobian: Some(log_jacobian),
+        })
+    }
+}
+
 impl<T, B> EnsembleStatus<T, B>
 where
     T: RandomScalar,
@@ -57,32 +112,46 @@ where
 {
     pub(crate) fn initialize_walkers<P, U, E>(
         &mut self,
-        problem: &TransformedProblem<'_, P, T, B>,
+        problem: &P,
         args: &U,
         walkers: &[Vector<T, B>],
+        transform: Option<&dyn Transform<T, B>>,
         storage: ChainStorageMode,
     ) -> Result<(), E>
     where
         P: LogDensity<T, B, U, E>,
     {
-        self.walkers = walkers
-            .iter()
-            .map(|walker| problem.to_internal(walker))
-            .collect();
-        self.log_density.clear();
-        self.chain = vec![Vec::new(); walkers.len()];
+        self.reset();
         self.chain_storage = storage;
-        self.chain_steps = 0;
-        for (index, walker) in self.walkers.iter().enumerate() {
-            let Some(density) = problem.try_log_density(walker, args)? else {
-                self.message
-                    .fail_with_message("transform does not support sampling densities");
-                return Ok(());
-            };
-            self.log_density.push(density);
-            self.evals.record_f();
-            self.chain[index].push(problem.to_external(walker));
+        let mut prepared = Vec::with_capacity(walkers.len());
+        for (index, point) in walkers.iter().enumerate() {
+            match InitialWalker::prepare(point, transform) {
+                Ok(walker) => prepared.push(walker),
+                Err(error) => {
+                    self.message
+                        .fail_with_message(format!("initial walker {index}: {error}"));
+                    return Ok(());
+                }
+            }
         }
+        let mut log_density = Vec::with_capacity(walkers.len());
+        for (index, walker) in prepared.iter().enumerate() {
+            let raw = problem.log_density(&walker.external, args)?;
+            self.evals.record_f();
+            let density = walker.log_jacobian.map_or(raw, |jacobian| raw + jacobian);
+            if !density.is_finite() {
+                self.message.fail_with_message(format!(
+                    "initial walker {index} must have finite log density"
+                ));
+                return Ok(());
+            }
+            log_density.push(density);
+        }
+        (self.walkers, self.chain) = prepared
+            .into_iter()
+            .map(|walker| (walker.internal, vec![walker.external]))
+            .unzip();
+        self.log_density = log_density;
         self.message.initialize();
         Ok(())
     }
@@ -414,13 +483,19 @@ where
                 .iter()
                 .any(|(proposal, weight)| matches!(proposal, AIESMove::Walk) && *weight > T::zero())
         {
+            status.reset();
             status
                 .message
                 .fail_with_message("AIES walk move requires at least three walkers");
             return Ok(());
         }
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        status.initialize_walkers(&transformed, args, &init.walkers, config.chain_storage)
+        status.initialize_walkers(
+            problem,
+            args,
+            &init.walkers,
+            config.transform.as_deref(),
+            config.chain_storage,
+        )
     }
 
     fn step(
