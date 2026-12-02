@@ -1,6 +1,6 @@
 use crate::algorithms::gradient::GradientStatus;
 use crate::core::{
-    Callbacks, LinearAlgebra, Matrix, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
+    Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
@@ -282,7 +282,6 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let dimension = status.x.len();
         Ok(MinimizationSummary {
             bounds: config
                 .transform
@@ -293,10 +292,9 @@ where
             message: status.message.clone(),
             x0: init.clone(),
             x: status.x.clone(),
-            std: crate::core::summary::unknown_uncertainties(dimension),
             fx: status.fx,
             evals: status.evals,
-            covariance: Matrix::identity(dimension),
+            uncertainty: crate::core::Uncertainty::NotRequested,
         })
     }
 

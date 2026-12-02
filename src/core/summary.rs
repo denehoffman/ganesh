@@ -17,14 +17,6 @@ use tabled::{
     },
 };
 
-pub(crate) fn unknown_uncertainties<T, B>(dimension: usize) -> Vector<T, B>
-where
-    T: RealScalar,
-    B: LinearAlgebra<T>,
-{
-    Vector::from_vec(vec![T::literal(f64::NAN); dimension])
-}
-
 /// A trait used with the associated [`Summary`](`crate::traits::Algorithm`) type to set parameter names.
 pub trait HasParameterNames: Sized {
     /// A mutable reference to the parameter names.
@@ -105,6 +97,64 @@ pub trait SummaryExport: Display + Serialize {
 }
 impl<T> SummaryExport for T where T: Display + Serialize {}
 
+/// Why a minimizer could not estimate uncertainty at its final point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UncertaintyFailure {
+    /// The optimizer reported failure or returned a nonfinite final point or value.
+    InvalidFit,
+    /// A derivative callback returned an error for the final Hessian request.
+    HessianEvaluationFailed,
+    /// The final Hessian was empty, incorrectly sized, or nonfinite.
+    InvalidHessian,
+    /// The linear algebra provider could not compute the pseudoinverse.
+    PseudoinverseFailed,
+    /// The computed covariance had the wrong shape, nonfinite entries, or negative variances.
+    InvalidCovariance,
+}
+
+impl Display for UncertaintyFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidFit => "invalid fit",
+            Self::HessianEvaluationFailed => "final Hessian evaluation failed",
+            Self::InvalidHessian => "invalid final Hessian",
+            Self::PseudoinverseFailed => "Hessian pseudoinverse failed",
+            Self::InvalidCovariance => "invalid covariance",
+        })
+    }
+}
+
+/// Outcome of optional uncertainty estimation after minimization.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    bound(serialize = "B::VectorStorage: Serialize, B::MatrixStorage: Serialize")
+)]
+#[non_exhaustive]
+pub enum Uncertainty<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
+    /// The algorithm or its configuration did not request an estimate.
+    #[default]
+    NotRequested,
+    /// Local curvature estimate in external parameter coordinates.
+    ///
+    /// The estimate uses the Hessian pseudoinverse with the objective's normalization.
+    /// It does not account for active constraints or identify unresolved directions.
+    Estimated {
+        /// Pseudoinverse of the final objective Hessian.
+        covariance: Matrix<T, B>,
+        /// Square roots of the diagonal entries of the covariance matrix.
+        standard_errors: Vector<T, B>,
+    },
+    /// Estimation was requested but could not produce an estimate.
+    Unavailable {
+        /// Reason the estimate is unavailable.
+        reason: UncertaintyFailure,
+    },
+}
+
 /// Scalar- and linear-algebra-generic result of a minimization run.
 ///
 /// Serialization is deliberately not a core requirement: it is available to adapters when the
@@ -124,14 +174,32 @@ pub struct MinimizationSummary<T: RealScalar = f64, B: LinearAlgebra<T> = Nalgeb
     pub x0: Vector<T, B>,
     /// Final parameters.
     pub x: Vector<T, B>,
-    /// Parameter standard deviations.
-    pub std: Vector<T, B>,
     /// Final objective value.
     pub fx: T,
     /// Evaluation counts requested by the algorithm.
     pub evals: EvalCounts,
-    /// Covariance matrix.
-    pub covariance: Matrix<T, B>,
+    /// Outcome of optional uncertainty estimation, independent of optimizer termination.
+    pub uncertainty: Uncertainty<T, B>,
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> MinimizationSummary<T, B> {
+    /// Return the covariance in external parameter coordinates when available.
+    pub const fn covariance(&self) -> Option<&Matrix<T, B>> {
+        match &self.uncertainty {
+            Uncertainty::Estimated { covariance, .. } => Some(covariance),
+            _ => None,
+        }
+    }
+
+    /// Return the parameter standard errors when available.
+    pub const fn standard_errors(&self) -> Option<&Vector<T, B>> {
+        match &self.uncertainty {
+            Uncertainty::Estimated {
+                standard_errors, ..
+            } => Some(standard_errors),
+            _ => None,
+        }
+    }
 }
 
 impl<T, B> Default for MinimizationSummary<T, B>
@@ -146,10 +214,9 @@ where
             message: StatusMessage::default(),
             x0: Vector::zeros(0),
             x: Vector::zeros(0),
-            std: Vector::zeros(0),
             fx: T::zero(),
             evals: EvalCounts::default(),
-            covariance: Matrix::zeros(0, 0),
+            uncertainty: Uncertainty::NotRequested,
         }
     }
 }
@@ -183,11 +250,13 @@ where
                 .and_then(|names| names.get(index))
                 .cloned()
                 .unwrap_or_else(|| format!("x_{index}"));
-            let uncertainty = if index < self.std.len() {
-                format!("{:.5}", self.std.get(index))
-            } else {
-                "—".to_string()
-            };
+            let uncertainty = self
+                .standard_errors()
+                .filter(|errors| index < errors.len())
+                .map_or_else(
+                    || "—".to_string(),
+                    |errors| format!("{:.5}", errors.get(index)),
+                );
             let initial = if index < self.x0.len() {
                 format!("{:.5}", self.x0.get(index))
             } else {
@@ -213,6 +282,12 @@ where
             String::new(),
         ]);
         builder.push_record(["Message", &self.message.to_string(), "", "", "", ""]);
+        let uncertainty = match &self.uncertainty {
+            Uncertainty::NotRequested => "Not requested".to_string(),
+            Uncertainty::Estimated { .. } => "Estimated from final Hessian".to_string(),
+            Uncertainty::Unavailable { reason } => format!("Unavailable ({reason})"),
+        };
+        builder.push_record(["Uncertainty", &uncertainty, "", "", "", ""]);
         builder.push_record(["Parameters", "", "", "", "Bounds", ""]);
         builder.push_record(["Name", "Value", "Uncertainty", "Initial", "Lower", "Upper"]);
         for index in 0..self.x.len() {
@@ -235,7 +310,7 @@ where
         }
         let mut table = builder.build();
         let mut theme = Theme::from_style(Style::rounded().remove_horizontals());
-        for row in 1..=5 {
+        for row in 1..=6 {
             theme.insert_horizontal_line(row, HorizontalLine::inherit(Style::modern()));
         }
         table
@@ -246,10 +321,11 @@ where
             )
             .modify((0, 0), Span::column(6))
             .modify((3, 1), Span::column(5))
+            .modify((4, 1), Span::column(5))
             .modify((1, 4), Span::column(2))
             .modify((2, 4), Span::column(2))
-            .modify((4, 0), Span::column(4))
-            .modify((4, 4), Span::column(2))
+            .modify((5, 0), Span::column(4))
+            .modify((5, 4), Span::column(2))
             .with(BorderCorrection::span());
         f.write_str(&table.to_string())
     }
@@ -427,7 +503,10 @@ mod tests {
         let mut result = MinimizationSummary::<f64> {
             x0: [2.0, -1.0].into(),
             x: [1.0, 0.5].into(),
-            std: [0.1, 0.2].into(),
+            uncertainty: Uncertainty::Estimated {
+                covariance: Matrix::from_vec(2, 2, vec![0.01, 0.0, 0.0, 0.04]),
+                standard_errors: [0.1, 0.2].into(),
+            },
             fx: 0.25,
             evals: EvalCounts::new(12, 4, 1),
             ..Default::default()
@@ -498,7 +577,6 @@ mod tests {
             ]),
             x0: [0.0, 0.0, 0.0, 0.0].into(),
             x: [0.0, 0.0, 0.0, 0.0].into(),
-            std: unknown_uncertainties(4),
             evals: EvalCounts::new(10, 2, 3),
             ..Default::default()
         };

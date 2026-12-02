@@ -233,6 +233,11 @@ where
         }
     }
 
+    /// Current sampling covariance in internal coordinates, after initialization.
+    pub fn search_covariance(&self) -> Option<Matrix<T, B>> {
+        (self.covariance.rows() > 0).then(|| self.covariance.scale(self.sigma * self.sigma))
+    }
+
     fn outer(left: &Vector<T, B>, right: &Vector<T, B>) -> Matrix<T, B> {
         let mut matrix = Matrix::zeros(left.len(), right.len());
         for row in 0..left.len() {
@@ -911,7 +916,6 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let dimension = status.x.len();
         Ok(MinimizationSummary {
             bounds: config
                 .transform
@@ -922,10 +926,9 @@ where
             message: status.message.clone(),
             x0: init.clone(),
             x: status.x.clone(),
-            std: crate::core::summary::unknown_uncertainties(dimension),
             fx: status.fx,
             evals: status.evals,
-            covariance: self.covariance.scale(self.sigma * self.sigma),
+            uncertainty: crate::core::Uncertainty::NotRequested,
         })
     }
 
@@ -990,6 +993,7 @@ mod tests {
         }
         .with_transform(bounds);
         let mut algorithm = CMAES::<f32>::new(Some(31));
+        assert!(algorithm.search_covariance().is_none());
         let result = algorithm
             .process(
                 &Rosenbrock { n: 2 },
@@ -1000,6 +1004,10 @@ mod tests {
             )
             .unwrap();
         assert!(result.fx < 1e-3);
+        assert!(result.covariance().is_none());
+        let search_covariance = algorithm.search_covariance().unwrap();
+        assert_eq!(search_covariance.rows(), 2);
+        assert!((0..2).all(|i| search_covariance.get(i, i) > 0.0));
     }
 
     #[test]

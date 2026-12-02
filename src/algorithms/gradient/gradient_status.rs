@@ -1,6 +1,7 @@
 use crate::{
     core::{
-        EvalCounts, LinearAlgebra, Matrix, NalgebraProvider, PseudoInverse, RealScalar, Vector,
+        EvalCounts, LinearAlgebra, Matrix, NalgebraProvider, PseudoInverse, RealScalar,
+        Uncertainty, UncertaintyFailure, Vector,
     },
     traits::{ProgressStatus, Status, StatusMessage, StatusType},
 };
@@ -19,10 +20,8 @@ pub struct GradientStatus<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraPro
     pub evals: EvalCounts,
     /// Final Hessian, when computed.
     pub hess: Option<Matrix<T, B>>,
-    /// Final covariance, when available from the provider.
-    pub cov: Option<Matrix<T, B>>,
-    /// Parameter standard deviations.
-    pub err: Option<Vector<T, B>>,
+    /// Outcome of the final uncertainty estimate.
+    pub uncertainty: Uncertainty<T, B>,
 }
 
 impl<T, B> Default for GradientStatus<T, B>
@@ -37,8 +36,7 @@ where
             fx: T::zero(),
             evals: EvalCounts::default(),
             hess: None,
-            cov: None,
-            err: None,
+            uncertainty: Uncertainty::NotRequested,
         }
     }
 }
@@ -96,27 +94,76 @@ where
         self.fx = fx;
     }
 
-    /// Store a covariance matrix and derive its diagonal standard deviations.
-    pub fn set_cov(&mut self, covariance: Option<Matrix<T, B>>) {
-        self.err = covariance.as_ref().map(|matrix| {
-            Vector::from_vec(
-                (0..matrix.rows())
-                    .map(|index| matrix.get(index, index).sqrt())
-                    .collect(),
-            )
-        });
-        self.cov = covariance;
+    pub(crate) fn estimate_uncertainty<E>(
+        &mut self,
+        evaluate_hessian: impl FnOnce() -> Result<Matrix<T, B>, E>,
+    ) where
+        B: PseudoInverse<T>,
+    {
+        self.hess = None;
+        if matches!(self.message.status_type, StatusType::Failed)
+            || !self.fx.is_finite()
+            || !self.x.all_finite()
+        {
+            self.uncertainty = Uncertainty::Unavailable {
+                reason: UncertaintyFailure::InvalidFit,
+            };
+            return;
+        }
+        self.evals.record_h();
+        match evaluate_hessian() {
+            Ok(hessian) => self.set_hess(hessian),
+            Err(_) => {
+                self.uncertainty = Uncertainty::Unavailable {
+                    reason: UncertaintyFailure::HessianEvaluationFailed,
+                };
+            }
+        }
     }
 
-    /// Store a Hessian and compute covariance through the selected provider.
+    /// Validate and store an external-coordinate Hessian, then estimate uncertainty.
     pub fn set_hess(&mut self, hessian: Matrix<T, B>)
     where
         B: PseudoInverse<T>,
     {
-        let covariance = hessian.pseudo_inverse(T::epsilon().cbrt());
+        let n = self.x.len();
+        if n == 0 || !is_finite_square_matrix(&hessian, n) {
+            self.hess = None;
+            self.uncertainty = Uncertainty::Unavailable {
+                reason: UncertaintyFailure::InvalidHessian,
+            };
+            return;
+        }
+        self.uncertainty = match hessian.pseudo_inverse(T::epsilon().cbrt()) {
+            Some(covariance)
+                if is_finite_square_matrix(&covariance, n)
+                    && (0..n).all(|i| covariance.get(i, i) >= T::zero()) =>
+            {
+                let standard_errors =
+                    Vector::from_vec((0..n).map(|i| covariance.get(i, i).sqrt()).collect());
+                Uncertainty::Estimated {
+                    covariance,
+                    standard_errors,
+                }
+            }
+            Some(_) => Uncertainty::Unavailable {
+                reason: UncertaintyFailure::InvalidCovariance,
+            },
+            None => Uncertainty::Unavailable {
+                reason: UncertaintyFailure::PseudoinverseFailed,
+            },
+        };
         self.hess = Some(hessian);
-        self.set_cov(covariance);
     }
+}
+
+fn is_finite_square_matrix<T: RealScalar, B: LinearAlgebra<T>>(
+    matrix: &Matrix<T, B>,
+    n: usize,
+) -> bool {
+    matrix.rows() == n
+        && matrix.cols() == n
+        && (0..n).all(|row| (0..n).all(|col| matrix.get(row, col).is_finite()))
 }
 
 impl<T, B> ProgressStatus for GradientStatus<T, B>

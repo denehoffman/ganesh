@@ -275,7 +275,7 @@ where
 mod tests {
     use super::*;
     use crate::{
-        core::{Callbacks, Matrix, MaxSteps, Vector},
+        core::{Callbacks, MaxSteps, Uncertainty, Vector},
         traits::{Status, StatusMessage},
     };
     use serde::{Deserialize, Serialize};
@@ -352,10 +352,9 @@ mod tests {
                 message: status.message.clone(),
                 x0: config.x.clone(),
                 x: config.x.clone(),
-                std: crate::core::summary::unknown_uncertainties(config.x.len()),
                 fx: config.fx,
                 evals: crate::core::EvalCounts::new(1, 0, 0),
-                covariance: Matrix::identity(config.x.len()),
+                uncertainty: Uncertainty::NotRequested,
             })
         }
 

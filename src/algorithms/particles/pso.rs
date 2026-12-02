@@ -2,7 +2,7 @@
 
 use crate::algorithms::gradient_free::GradientFreeStatus;
 use crate::core::{
-    Callbacks, LinearAlgebra, Matrix, MinimizationSummary, NalgebraProvider, RandomScalar, Vector,
+    Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RandomScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
@@ -488,7 +488,6 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let dimension = status.x.len();
         Ok(MinimizationSummary {
             bounds: config
                 .transform
@@ -499,10 +498,9 @@ where
             message: status.message.clone(),
             x0: init.clone(),
             x: status.x.clone(),
-            std: crate::core::summary::unknown_uncertainties(dimension),
             fx: status.fx,
             evals: status.evals,
-            covariance: Matrix::identity(dimension),
+            uncertainty: crate::core::Uncertainty::NotRequested,
         })
     }
 

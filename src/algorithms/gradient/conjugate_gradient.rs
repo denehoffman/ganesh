@@ -1,7 +1,7 @@
 use crate::algorithms::{gradient::GradientStatus, line_search::StrongWolfeLineSearch};
 use crate::core::{
-    Callbacks, LinearAlgebra, Matrix, MaxSteps, MinimizationSummary, NalgebraProvider,
-    PseudoInverse, RealScalar, Vector,
+    Callbacks, LinearAlgebra, MaxSteps, MinimizationSummary, NalgebraProvider, PseudoInverse,
+    RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
@@ -359,11 +359,10 @@ where
         args: &U,
         config: &Self::Config,
     ) -> Result<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let external = transformed.to_external(&self.x);
-        let hessian = problem.hessian(&external, args)?;
-        status.evals.record_h();
-        status.set_hess(hessian);
+        status.estimate_uncertainty(|| {
+            let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+            problem.hessian(&transformed.to_external(&self.x), args)
+        });
         Ok(())
     }
 
@@ -376,7 +375,6 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let dimension = status.x.len();
         Ok(MinimizationSummary {
             bounds: config
                 .transform
@@ -387,16 +385,9 @@ where
             message: status.message.clone(),
             x0: init.clone(),
             x: status.x.clone(),
-            std: status
-                .err
-                .clone()
-                .unwrap_or_else(|| crate::core::summary::unknown_uncertainties(dimension)),
             fx: status.fx,
             evals: status.evals,
-            covariance: status
-                .cov
-                .clone()
-                .unwrap_or_else(|| Matrix::identity(dimension)),
+            uncertainty: status.uncertainty.clone(),
         })
     }
 
@@ -447,7 +438,7 @@ mod tests {
         assert!(result.fx < 1e-10);
         assert_relative_eq!(result.x.get(0), 1.0, epsilon = 1e-5);
         assert_relative_eq!(result.x.get(1), 1.0, epsilon = 2e-5);
-        assert!(result.std.to_vec().iter().all(|value| value.is_finite()));
+        assert!(result.standard_errors().unwrap().all_finite());
     }
 
     #[test]

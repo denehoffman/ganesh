@@ -140,6 +140,7 @@ lbfgsb_terminator!(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LBFGSBErrorMode {
     /// Estimate covariance from the objective Hessian in the reported parameter coordinates.
+    /// A failed estimate is reported in [`MinimizationSummary::uncertainty`].
     #[default]
     ExactHessian,
     /// Skip final Hessian and covariance estimation.
@@ -1034,11 +1035,13 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         if config.error_mode == LBFGSBErrorMode::ExactHessian {
-            let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-            let external = transformed.to_external(&self.x);
-            let (_, hessian) = problem.gradient_with_hessian(&external, args)?;
-            status.evals.record_h();
-            status.set_hess(hessian);
+            status.estimate_uncertainty(|| {
+                let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+                let external = transformed.to_external(&self.x);
+                problem
+                    .gradient_with_hessian(&external, args)
+                    .map(|(_, hessian)| hessian)
+            });
         }
         Ok(())
     }
@@ -1052,23 +1055,15 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let dimension = status.x.len();
         Ok(MinimizationSummary {
             bounds: config.bounds.clone(),
             parameter_names: config.parameter_names.clone(),
             message: status.message.clone(),
             x0: init.clone(),
             x: status.x.clone(),
-            std: status
-                .err
-                .clone()
-                .unwrap_or_else(|| crate::core::summary::unknown_uncertainties(dimension)),
             fx: status.fx,
             evals: status.evals,
-            covariance: status
-                .cov
-                .clone()
-                .unwrap_or_else(|| Matrix::identity(dimension)),
+            uncertainty: status.uncertainty.clone(),
         })
     }
 
@@ -1406,9 +1401,9 @@ mod tests {
 
         assert!(unscaled.message.success() && scaled.message.success());
         assert!(scaled.x.sub(&unscaled.x).norm() < 1e-10);
-        assert_eq!(unscaled.covariance, Matrix::identity(2).scale(0.5));
-        assert_eq!(scaled.covariance, unscaled.covariance);
-        assert_eq!(scaled.std, unscaled.std);
+        assert_eq!(unscaled.covariance(), Some(&Matrix::identity(2).scale(0.5)));
+        assert_eq!(scaled.covariance(), unscaled.covariance());
+        assert_eq!(scaled.standard_errors(), unscaled.standard_errors());
         assert_eq!(scaled.evals.h(), 1);
     }
 
@@ -1588,7 +1583,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.evals.h(), 0);
-        assert!(result.std.to_vec().iter().all(|value| value.is_nan()));
+        assert!(matches!(
+            result.uncertainty,
+            crate::core::Uncertainty::NotRequested
+        ));
     }
 
     #[test]
