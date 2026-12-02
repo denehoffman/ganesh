@@ -448,10 +448,10 @@ where
         args: &U,
         config: &Self::Config,
     ) -> Result<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let hessian = problem.hessian(&transformed.to_external(&self.x), args)?;
-        status.evals.record_h();
-        status.set_hess(hessian);
+        status.estimate_uncertainty(|| {
+            let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+            problem.hessian(&transformed.to_external(&self.x), args)
+        });
         Ok(())
     }
 
@@ -464,7 +464,6 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let n = status.x.len();
         Ok(MinimizationSummary {
             bounds: config
                 .transform
@@ -475,13 +474,9 @@ where
             message: status.message.clone(),
             x0: init.clone(),
             x: status.x.clone(),
-            std: status
-                .err
-                .clone()
-                .unwrap_or_else(|| crate::core::summary::unknown_uncertainties(n)),
             fx: status.fx,
             evals: status.evals,
-            covariance: status.cov.clone().unwrap_or_else(|| Matrix::identity(n)),
+            uncertainty: status.uncertainty.clone(),
         })
     }
 

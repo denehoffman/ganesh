@@ -2,7 +2,7 @@ use numpy::{PyArray1, PyArray2, PyArray3};
 use pyo3::prelude::*;
 
 use crate::{
-    core::{EvalCounts, MCMCSummary, MinimizationSummary, MultiStartSummary},
+    core::{EvalCounts, MCMCSummary, MinimizationSummary, MultiStartSummary, Uncertainty},
     traits::StatusMessage,
     NalgebraProvider,
 };
@@ -95,9 +95,12 @@ impl PyMinimizationSummary {
     fn x(&self, py: Python<'_>) -> Py<PyArray1<f64>> {
         vector_to_py(py, self.inner.x.to_vec())
     }
+    /// Parameter standard errors, or None when no estimate is available.
     #[getter]
-    fn std(&self, py: Python<'_>) -> Py<PyArray1<f64>> {
-        vector_to_py(py, self.inner.std.to_vec())
+    fn std(&self, py: Python<'_>) -> Option<Py<PyArray1<f64>>> {
+        self.inner
+            .standard_errors()
+            .map(|errors| vector_to_py(py, errors.to_vec()))
     }
     #[getter]
     const fn fx(&self) -> f64 {
@@ -115,14 +118,26 @@ impl PyMinimizationSummary {
     fn parameter_names(&self) -> Option<Vec<String>> {
         self.inner.parameter_names.clone()
     }
+    /// Covariance in external parameter coordinates, or None when unavailable.
     #[getter]
-    fn covariance(&self, py: Python<'_>) -> PyResult<Py<PyArray2<f64>>> {
-        let rows = self.inner.covariance.rows();
-        let cols = self.inner.covariance.cols();
+    fn covariance(&self, py: Python<'_>) -> PyResult<Option<Py<PyArray2<f64>>>> {
+        let Some(covariance) = self.inner.covariance() else {
+            return Ok(None);
+        };
+        let rows = covariance.rows();
+        let cols = covariance.cols();
         let values = (0..rows)
-            .flat_map(|row| (0..cols).map(move |col| self.inner.covariance.get(row, col)))
+            .flat_map(|row| (0..cols).map(move |col| covariance.get(row, col)))
             .collect();
-        matrix_to_py(py, rows, cols, values)
+        matrix_to_py(py, rows, cols, values).map(Some)
+    }
+    /// Explanation of a failed uncertainty estimate, or None otherwise.
+    #[getter]
+    fn uncertainty_failure(&self) -> Option<String> {
+        match &self.inner.uncertainty {
+            Uncertainty::Unavailable { reason } => Some(reason.to_string()),
+            _ => None,
+        }
     }
     fn __str__(&self) -> String {
         self.inner.to_string()

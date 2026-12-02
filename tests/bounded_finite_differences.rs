@@ -31,7 +31,7 @@ fn lbfgsb_differentiates_and_finalizes_at_an_active_bound() {
             .unwrap();
         assert!(result.message.success());
         assert_eq!(result.x.get(0), 0.0);
-        assert!((result.covariance.get(0, 0) - 0.5).abs() < 1e-4);
+        assert!((result.covariance().unwrap().get(0, 0) - 0.5).abs() < 1e-4);
     }
 }
 
@@ -53,7 +53,7 @@ fn scaled_lbfgsb_uses_external_finite_difference_limits() {
         .unwrap();
     assert!(result.message.success());
     assert_eq!(result.x.get(0), 0.0);
-    assert!((result.covariance.get(0, 0) - 0.5).abs() < 1e-4);
+    assert!((result.covariance().unwrap().get(0, 0) - 0.5).abs() < 1e-4);
 }
 
 struct Linear;

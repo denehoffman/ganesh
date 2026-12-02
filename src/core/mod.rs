@@ -42,6 +42,7 @@ pub use point::{EvaluatedPoint, Point};
 pub mod summary;
 pub use summary::{
     HasParameterNames, MCMCSummary, MinimizationSummary, RenderedSummary, SummaryExport,
+    Uncertainty, UncertaintyFailure,
 };
 
 /// Multistart minimization orchestration helpers.

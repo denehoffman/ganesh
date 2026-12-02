@@ -42,11 +42,12 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     ) -> Result<(), E>;
 
     /// Runs any steps needed by the [`Algorithm`] after termination or convergence. This will run
-    /// regardless of whether the [`Algorithm`] converged.
+    /// regardless of whether the [`Algorithm`] converged. Implementations may record failures
+    /// of optional work in the status for inclusion in the summary.
     ///
     /// # Errors
     ///
-    /// Returns an `Err(E)` if any internal evaluation of the problem `P` fails.
+    /// Returns an `Err(E)` if the algorithm propagates a postprocessing error.
     #[allow(unused_variables)]
     fn postprocessing(
         &mut self,
@@ -87,7 +88,7 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an `Err(E)` if any internal evaluation of the problem `P` fails.
+    /// Propagates errors returned by initialization, steps, postprocessing, or summarization.
     fn process<I, C>(
         &mut self,
         problem: &P,
@@ -139,7 +140,7 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an `Err(E)` if any internal evaluation of the problem `P` fails.
+    /// Propagates errors from [`Algorithm::process`].
     fn process_with_default_callbacks<I>(
         &mut self,
         problem: &P,
@@ -162,7 +163,7 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an `Err(E)` if any internal evaluation of the problem `P` fails.
+    /// Propagates errors from [`Algorithm::process`].
     fn process_default<I>(
         &mut self,
         problem: &P,

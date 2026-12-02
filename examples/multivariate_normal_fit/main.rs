@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "observations": observations,
             "nelder_mead": nm.x.to_vec(),
             "fit": fit.x.to_vec(),
-            "standard_errors": fit.std.to_vec(),
+            "standard_errors": fit.standard_errors().map(Vector::to_vec),
             "chains": chains,
             "burn": 75,
         }),

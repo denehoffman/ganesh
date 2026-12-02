@@ -123,27 +123,37 @@ fn main() -> Result<(), Infallible> {
 
 The same program is available as `cargo run --example readme`. It outputs
 ```shell
-╭─────────────────────────────────────────────────────────────╮
-│                    MINIMIZATION SUMMARY                     │
-├───────────┬─────────┬─────────────┬─────────┬───────────────┤
-│ Status    │ f(x)    │ # f(x)      │ # ∇f(x) │ # H(x)        │
-├───────────┼─────────┼─────────────┼─────────┼───────────────┤
-│ Converged │ 0.00009 │ 80          │ 0       │ 0             │
-├───────────┼─────────┴─────────────┴─────────┴───────────────┤
-│ Message   │ Success: term_f = STDDEV                        │
-├───────────┴─────────────────────────────────┬───────────────┤
-│ Parameters                                  │ Bounds        │
-├───────────┬─────────┬─────────────┬─────────┼───────┬───────┤
-│ Name      │ Value   │ Uncertainty │ Initial │ Lower │ Upper │
-│ x_0       │ 1.00410 │ NaN         │ 2.00000 │ −∞    │ ∞     │
-│ x_1       │ 1.00909 │ NaN         │ 2.00000 │ −∞    │ ∞     │
-╰───────────┴─────────┴─────────────┴─────────┴───────┴───────╯
+╭───────────────────────────────────────────────────────────────╮
+│                     MINIMIZATION SUMMARY                      │
+├─────────────┬─────────┬─────────────┬─────────┬───────────────┤
+│ Status      │ f(x)    │ # f(x)      │ # ∇f(x) │ # H(x)        │
+├─────────────┼─────────┼─────────────┼─────────┼───────────────┤
+│ Converged   │ 0.00009 │ 80          │ 0       │ 0             │
+├─────────────┼─────────┴─────────────┴─────────┴───────────────┤
+│ Message     │ Success: term_f = STDDEV                        │
+├─────────────┼─────────────────────────────────────────────────┤
+│ Uncertainty │ Not requested                                   │
+├─────────────┴─────────────────────────────────┬───────────────┤
+│ Parameters                                    │ Bounds        │
+├─────────────┬─────────┬─────────────┬─────────┼───────┬───────┤
+│ Name        │ Value   │ Uncertainty │ Initial │ Lower │ Upper │
+│ x_0         │ 1.00410 │ —           │ 2.00000 │ −∞    │ ∞     │
+│ x_1         │ 1.00909 │ —           │ 2.00000 │ −∞    │ ∞     │
+╰─────────────┴─────────┴─────────────┴─────────┴───────┴───────╯
 ```
 
 The `ganesh` crate uses algorithm methods such as `Algorithm::process`,
 `Algorithm::process_with_default_callbacks`,
 and `Algorithm::process_default` as the primary
 entrypoints for running optimizers and samplers.
+
+Minimization results report the final point and objective value separately from optional uncertainty
+estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
+reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`
+to obtain optional estimates. In Python, `result.covariance` and `result.std` return `None` when
+estimates are absent, and `result.uncertainty_failure` describes any failure. Rust JSON summaries
+include an `uncertainty` object with a `status` and either the estimate or the failure reason, as
+applicable. CMA-ES exposes its internal sampling covariance through `CMAES::search_covariance()`.
 
 ## Algorithms
 
