@@ -1,15 +1,59 @@
+use std::convert::Infallible;
 use thiserror::Error;
 
-/// A general result type for the `ganesh` crate
-pub type GaneshResult<T> = Result<T, GaneshError>;
+/// A result from ganesh, optionally carrying a problem callback's error type.
+pub type GaneshResult<T, E = Infallible> = Result<T, GaneshError<E>>;
 
-/// A general error type for the `ganesh` crate
+/// Errors from ganesh APIs, with the original error type for fallible problem callbacks.
 #[derive(Error, Debug)]
-pub enum GaneshError {
+pub enum GaneshError<E = Infallible> {
     /// Variant for errors which may occur while configuring an [`Algorithm`](crate::traits::algorithm::Algorithm)
     #[error("Configuration error: {0}")]
     ConfigError(String),
     /// Variant for numerical failures such as singular solves or invalid covariance factorizations
     #[error("Numerical error: {0}")]
     NumericalError(String),
+    /// Failure specific to bounded finite differences.
+    #[error(transparent)]
+    FiniteDifference(#[from] FiniteDifferenceError),
+    /// The problem callback returned an error during evaluation.
+    #[error("Problem evaluation failed: {0}")]
+    Evaluation(E),
+}
+
+impl GaneshError {
+    /// Carry a setup error into a result that can also contain callback errors of type `E`.
+    pub fn with_evaluation_error<E>(self) -> GaneshError<E> {
+        match self {
+            Self::ConfigError(message) => GaneshError::ConfigError(message),
+            Self::NumericalError(message) => GaneshError::NumericalError(message),
+            Self::FiniteDifference(error) => GaneshError::FiniteDifference(error),
+            Self::Evaluation(error) => match error {},
+        }
+    }
+}
+
+/// Details of a bounded finite-difference failure.
+#[derive(Error, Debug)]
+pub enum FiniteDifferenceError {
+    /// The evaluation point has a different dimension than the box.
+    #[error("finite differences expected {expected} coordinates, got {actual}")]
+    Dimension {
+        /// Number of bounds.
+        expected: usize,
+        /// Number of coordinates in the evaluation point.
+        actual: usize,
+    },
+    /// A coordinate is nonfinite or outside its box.
+    #[error("coordinate {index} is nonfinite or outside its finite-difference bounds")]
+    InvalidCoordinate {
+        /// Zero-based coordinate index.
+        index: usize,
+    },
+    /// A coordinate has no distinct, finite probe inside its box.
+    #[error("no representable finite-difference probe for coordinate {index}")]
+    NoFeasibleProbe {
+        /// Zero-based coordinate index.
+        index: usize,
+    },
 }

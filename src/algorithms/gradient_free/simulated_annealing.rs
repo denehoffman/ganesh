@@ -259,7 +259,13 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.current_x = transformed.to_internal(init);
+        self.current_x = match transformed.initial_position(init) {
+            Ok(position) => position,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         self.current_fx = transformed.evaluate(&self.current_x, args)?;
         self.best_x = self.current_x.clone();
         self.best_fx = self.current_fx;

@@ -23,7 +23,7 @@ pub use numeric_problem::{
 
 /// Bound-aware numerical derivatives for value-only objectives.
 pub mod finite_differences;
-pub use finite_differences::{BoundedFiniteDifferences, FiniteDifferenceError};
+pub use finite_differences::BoundedFiniteDifferences;
 
 /// Module containing various line-search methods.
 pub mod linesearch;

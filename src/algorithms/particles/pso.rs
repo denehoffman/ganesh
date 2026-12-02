@@ -5,6 +5,7 @@ use crate::core::{
     Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RandomScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
+use crate::traits::transform::check_dimension;
 use crate::traits::{
     Algorithm, CostFunction, SupportsParameterNames, Transform, TransformedProblem,
 };
@@ -354,20 +355,25 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let center = transformed.to_internal(init);
+        let center = transformed.initial_position(init).and_then(|center| {
+            if let SwarmPositionInitializer::Uniform { bounds } = &config.position_initializer {
+                check_dimension("uniform swarm bounds", bounds.len(), center.len())?;
+            }
+            Ok(center)
+        });
+        let center = match center {
+            Ok(center) => center,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         let dimension = center.len();
         let count = if config.particles == 0 {
             (10 * dimension).max(20)
         } else {
             config.particles.max(2)
         };
-        if let SwarmPositionInitializer::Uniform { bounds } = &config.position_initializer {
-            assert_eq!(
-                bounds.len(),
-                dimension,
-                "uniform swarm bounds must match the initial point dimension"
-            );
-        }
         self.swarm.clear();
         self.global_best_fx = T::infinity();
         for particle_index in 0..count {

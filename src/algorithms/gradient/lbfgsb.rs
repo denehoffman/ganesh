@@ -7,6 +7,7 @@ use crate::core::{
     PseudoInverse, RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
+use crate::traits::transform::check_dimension;
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, Gradient, LineSearch, LineSearchOutput, LineSearchStart,
     ScalarBound, Status, SupportsParameterNames, Terminator, Transform, TransformedProblem,
@@ -915,11 +916,20 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<(), E> {
-        if let Some(bounds) = &config.bounds {
-            debug_assert_eq!(bounds.len(), init.len());
-        }
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.x = Self::clip(transformed.to_internal(init), config.bounds.as_deref());
+        let position = transformed.initial_position(init).and_then(|position| {
+            if let Some(bounds) = &config.bounds {
+                check_dimension("native bounds", bounds.len(), position.len())?;
+            }
+            Ok(position)
+        });
+        self.x = match position {
+            Ok(position) => Self::clip(position, config.bounds.as_deref()),
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
         (self.fx, self.gradient) = transformed.evaluate_with_gradient(&self.x, args)?;
         self.f_previous = T::infinity();
         self.reset_history();

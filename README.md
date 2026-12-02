@@ -155,6 +155,12 @@ estimates are absent, and `result.uncertainty_failure` describes any failure. Ru
 include an `uncertainty` object with a `status` and either the estimate or the failure reason, as
 applicable. CMA-ES exposes its internal sampling covariance through `CMAES::search_covariance()`.
 
+Minimizers report incompatible starting geometry as a failed summary before evaluating the
+objective. Fixed-step differential evolution, fixed-step trust region, and bounded finite
+differences use `ganesh::error::GaneshError<E>`. The `Evaluation(E)` variant carries the original
+callback error. Use `Transform::try_to_internal` and `Transform::try_to_external` for checked
+conversion with built-in transforms and their compositions.
+
 ## Algorithms
 
 At the moment, `ganesh` contains the following [`Algorithm`](https://docs.rs/ganesh/latest/ganesh/traits/algorithm/trait.Algorithm.html)s:

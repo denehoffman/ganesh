@@ -34,11 +34,16 @@ mod exceptions {
 pub use exceptions::*;
 
 pub(crate) fn ganesh_error(error: crate::error::GaneshError) -> PyErr {
+    use crate::error::{FiniteDifferenceError, GaneshError};
+
     match error {
-        crate::error::GaneshError::ConfigError(message) => GaneshConfigError::new_err(message),
-        crate::error::GaneshError::NumericalError(message) => {
-            GaneshNumericalError::new_err(message)
+        GaneshError::ConfigError(message) => GaneshConfigError::new_err(message),
+        GaneshError::NumericalError(message) => GaneshNumericalError::new_err(message),
+        GaneshError::FiniteDifference(error @ FiniteDifferenceError::Dimension { .. }) => {
+            GaneshConfigError::new_err(error.to_string())
         }
+        GaneshError::FiniteDifference(error) => GaneshNumericalError::new_err(error.to_string()),
+        GaneshError::Evaluation(error) => match error {},
     }
 }
 

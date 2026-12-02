@@ -1,6 +1,7 @@
 use ganesh::{
     algorithms::gradient::{LBFGSBConfig, LBFGSB},
-    traits::{Algorithm, BoundedFiniteDifferences, CostFunction, FiniteDifferenceError, Gradient},
+    error::{FiniteDifferenceError, GaneshError},
+    traits::{Algorithm, BoundedFiniteDifferences, CostFunction, Gradient},
     NalgebraProvider, ScaleTransform, Vector,
 };
 
@@ -74,8 +75,31 @@ fn adjacent_f32_bounds_use_the_only_representable_secant() {
     }
     assert!(matches!(
         numerical.gradient(&[0.0].into(), &()),
-        Err(FiniteDifferenceError::InvalidCoordinate { index: 0 })
+        Err(GaneshError::FiniteDifference(
+            FiniteDifferenceError::InvalidCoordinate { index: 0 }
+        ))
     ));
+}
+
+#[test]
+fn the_adapter_distinguishes_geometry_errors_from_callback_errors() {
+    let adapter = BoundedFiniteDifferences::new(&BoxQuadratic, [(-1.0, 1.0)]).unwrap();
+
+    let outside_box = adapter.evaluate(&[-2.0].into(), &()).unwrap_err();
+    assert!(matches!(
+        outside_box,
+        GaneshError::FiniteDifference(FiniteDifferenceError::InvalidCoordinate { index: 0 })
+    ));
+    assert!(adapter.is_recoverable_trial_error(&outside_box));
+
+    let callback_error = adapter.evaluate(&[-0.5].into(), &()).unwrap_err();
+    assert!(matches!(
+        callback_error,
+        GaneshError::Evaluation("outside objective domain")
+    ));
+    assert!(!adapter.is_recoverable_trial_error(&callback_error));
+    let boxed: Box<dyn std::error::Error> = callback_error.into();
+    assert!(boxed.to_string().contains("outside objective domain"));
 }
 
 struct CoupledQuadratic;
