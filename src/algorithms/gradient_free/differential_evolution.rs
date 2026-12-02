@@ -137,6 +137,9 @@ struct Candidate<T: RealScalar, B: LinearAlgebra<T>> {
 }
 
 /// `DE/rand/1/bin` differential-evolution optimizer.
+///
+/// Nonfinite objective values are inadmissible. A run stops after initialization if the
+/// entire initial population has nonfinite values.
 #[derive(Clone, Debug)]
 pub struct DifferentialEvolution<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,
@@ -198,7 +201,100 @@ where
         [a, b, c]
     }
 
+    fn initialize_population<P, U, E>(
+        &mut self,
+        problem: &TransformedProblem<'_, P, T, B>,
+        args: &U,
+        init: &Vector<T, B>,
+        config: &DifferentialEvolutionConfig<T, B>,
+    ) -> Result<(), E>
+    where
+        P: CostFunction<T, B, U, E>,
+    {
+        let init = problem.to_internal(init);
+        let pop_size = if config.population_size == 0 {
+            (10 * init.len()).max(4)
+        } else {
+            config.population_size.max(4)
+        };
+        self.population.clear();
+        self.population.reserve(pop_size);
+
+        self.best = Candidate {
+            fx: problem.evaluate(&init, args)?,
+            x: init.clone(),
+        };
+        self.population.push(self.best.clone());
+
+        for _ in 1..pop_size {
+            let x = init.add(&self.sample_offset(init.len(), config.initial_scale));
+            let candidate = Candidate {
+                fx: problem.evaluate(&x, args)?,
+                x,
+            };
+            if candidate.fx.is_finite()
+                && (!self.best.fx.is_finite() || candidate.fx < self.best.fx)
+            {
+                self.best = candidate.clone();
+            }
+            self.population.push(candidate);
+        }
+        Ok(())
+    }
+
+    fn evolve_generation<P, U, E>(
+        &mut self,
+        problem: &TransformedProblem<'_, P, T, B>,
+        args: &U,
+        config: &DifferentialEvolutionConfig<T, B>,
+        evals: &mut EvalCounts,
+    ) -> Result<(), E>
+    where
+        P: CostFunction<T, B, U, E>,
+    {
+        let dimension = self.best.x.len();
+        let mut accepted = Vec::new();
+        for index in 0..self.population.len() {
+            let [a, b, c] = self.choose_distinct_indices(self.population.len(), index);
+            let forced_index = self.rng.usize(0..dimension);
+            let trial_x = Vector::from_vec(
+                (0..dimension)
+                    .map(|coordinate| {
+                        if coordinate == forced_index
+                            || T::random_unit(&mut self.rng) < config.crossover_probability
+                        {
+                            self.population[a].x.get(coordinate)
+                                + (self.population[b].x.get(coordinate)
+                                    - self.population[c].x.get(coordinate))
+                                    * config.differential_weight
+                        } else {
+                            self.population[index].x.get(coordinate)
+                        }
+                    })
+                    .collect(),
+            );
+            let fx = problem.evaluate(&trial_x, args)?;
+            evals.record_f();
+            let parent_fx = self.population[index].fx;
+            if fx.is_finite() && (!parent_fx.is_finite() || fx <= parent_fx) {
+                accepted.push((index, Candidate { x: trial_x, fx }));
+            }
+        }
+
+        // Every trial uses the previous generation. Publish accepted replacements together.
+        for (index, trial) in accepted {
+            if !self.best.fx.is_finite() || trial.fx < self.best.fx {
+                self.best = trial.clone();
+            }
+            self.population[index] = trial;
+        }
+        Ok(())
+    }
+
     /// Run a fixed number of differential evolution generations.
+    ///
+    /// If the initial population has no finite score, returns the starting point and its
+    /// nonfinite objective value with the initialization evaluation count.
     ///
     /// # Errors
     ///
@@ -215,68 +311,11 @@ where
         P: CostFunction<T, B, U, E>,
     {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let init_external = init;
-        let init = transformed.to_internal(&init_external);
-        let pop_size = if config.population_size == 0 {
-            (10 * init.len()).max(4)
-        } else {
-            config.population_size.max(4)
-        };
-        self.population.clear();
-        self.population.reserve(pop_size);
-
-        let fx = transformed.evaluate(&init, args)?;
-        self.best = Candidate {
-            x: init.clone(),
-            fx,
-        };
-        self.population.push(self.best.clone());
-
-        for _ in 1..pop_size {
-            let x = init.add(&self.sample_offset(init.len(), config.initial_scale));
-            let candidate = Candidate {
-                fx: transformed.evaluate(&x, args)?,
-                x,
-            };
-            if candidate.fx < self.best.fx {
-                self.best = candidate.clone();
-            }
-            self.population.push(candidate);
-        }
-
+        self.initialize_population(&transformed, args, &init, &config)?;
         let mut evals = EvalCounts::new(self.population.len(), 0, 0);
-        for _ in 0..steps {
-            let snapshot = self.population.clone();
-            let dim = self.best.x.len();
-            for i in 0..self.population.len() {
-                let [a, b, c] = self.choose_distinct_indices(snapshot.len(), i);
-                let forced_index = self.rng.usize(0..dim);
-                let trial_x = Vector::<T, B>::from_vec(
-                    (0..dim)
-                        .map(|j| {
-                            if j == forced_index
-                                || T::random_unit(&mut self.rng) < config.crossover_probability
-                            {
-                                snapshot[a].x.get(j)
-                                    + (snapshot[b].x.get(j) - snapshot[c].x.get(j))
-                                        * config.differential_weight
-                            } else {
-                                self.population[i].x.get(j)
-                            }
-                        })
-                        .collect(),
-                );
-                let trial = Candidate {
-                    fx: transformed.evaluate(&trial_x, args)?,
-                    x: trial_x,
-                };
-                evals.record_f();
-                if trial.fx <= self.population[i].fx {
-                    self.population[i] = trial;
-                    if self.population[i].fx < self.best.fx {
-                        self.best = self.population[i].clone();
-                    }
-                }
+        if self.best.fx.is_finite() {
+            for _ in 0..steps {
+                self.evolve_generation(&transformed, args, &config, &mut evals)?;
             }
         }
 
@@ -307,31 +346,7 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let init = transformed.to_internal(init);
-        let population_size = if config.population_size == 0 {
-            (10 * init.len()).max(4)
-        } else {
-            config.population_size.max(4)
-        };
-        self.population.clear();
-        self.population.reserve(population_size);
-
-        self.best = Candidate {
-            fx: transformed.evaluate(&init, args)?,
-            x: init.clone(),
-        };
-        self.population.push(self.best.clone());
-        for _ in 1..population_size {
-            let x = init.add(&self.sample_offset(init.len(), config.initial_scale));
-            let candidate = Candidate {
-                fx: transformed.evaluate(&x, args)?,
-                x,
-            };
-            if candidate.fx < self.best.fx {
-                self.best = candidate.clone();
-            }
-            self.population.push(candidate);
-        }
+        self.initialize_population(&transformed, args, init, config)?;
         status.evals.record_many_f(self.population.len());
         status.initialize(transformed.to_external(&self.best.x), self.best.fx);
         Ok(())
@@ -346,38 +361,7 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let snapshot = self.population.clone();
-        let dimension = self.best.x.len();
-        for index in 0..self.population.len() {
-            let [a, b, c] = self.choose_distinct_indices(snapshot.len(), index);
-            let forced_index = self.rng.usize(0..dimension);
-            let trial_x = Vector::from_vec(
-                (0..dimension)
-                    .map(|coordinate| {
-                        if coordinate == forced_index
-                            || T::random_unit(&mut self.rng) < config.crossover_probability
-                        {
-                            snapshot[a].x.get(coordinate)
-                                + (snapshot[b].x.get(coordinate) - snapshot[c].x.get(coordinate))
-                                    * config.differential_weight
-                        } else {
-                            self.population[index].x.get(coordinate)
-                        }
-                    })
-                    .collect(),
-            );
-            let trial = Candidate {
-                fx: transformed.evaluate(&trial_x, args)?,
-                x: trial_x,
-            };
-            status.evals.record_f();
-            if trial.fx <= self.population[index].fx {
-                self.population[index] = trial;
-                if self.population[index].fx < self.best.fx {
-                    self.best = self.population[index].clone();
-                }
-            }
-        }
+        self.evolve_generation(&transformed, args, config, &mut status.evals)?;
         status.set_position(transformed.to_external(&self.best.x), self.best.fx);
         Ok(())
     }
@@ -417,5 +401,134 @@ where
 
     fn default_callbacks() -> Callbacks<Self, P, GradientFreeStatus<T, B>, U, E, Self::Config> {
         Callbacks::empty().with_terminator(MaxSteps::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::traits::StatusType;
+    use std::cell::Cell;
+
+    struct ScriptedScores<'a> {
+        scores: &'a [Result<f64, &'static str>],
+        calls: Cell<usize>,
+    }
+
+    impl<'a> ScriptedScores<'a> {
+        fn new(scores: &'a [Result<f64, &'static str>]) -> Self {
+            Self {
+                scores,
+                calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl CostFunction<f64, NalgebraProvider, (), &'static str> for ScriptedScores<'_> {
+        fn evaluate(&self, _: &Vector, _: &()) -> Result<f64, &'static str> {
+            let index = self.calls.get();
+            self.calls.set(index + 1);
+            self.scores[index]
+        }
+    }
+
+    fn config() -> DifferentialEvolutionConfig {
+        DifferentialEvolutionConfig::default()
+            .with_population_size(4)
+            .unwrap()
+    }
+
+    #[test]
+    fn finite_candidates_recover_nonfinite_population_members() {
+        let scores = [
+            f64::NAN,
+            f64::NEG_INFINITY,
+            10.0,
+            12.0,
+            1.0,
+            2.0,
+            f64::NAN,
+            f64::NEG_INFINITY,
+        ];
+        let scores = scores.map(Ok);
+        let mut regular = DifferentialEvolution::default();
+        let fit = regular
+            .process(
+                &ScriptedScores::new(&scores),
+                &(),
+                [0.0],
+                config(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+        assert_eq!(fit.fx, 1.0);
+        assert_eq!(fit.evals.f(), 8);
+        assert_eq!(
+            regular
+                .population
+                .iter()
+                .map(|candidate| candidate.fx)
+                .collect::<Vec<_>>(),
+            [1.0, 2.0, 10.0, 12.0]
+        );
+
+        let fixed = DifferentialEvolution::default()
+            .run_steps(
+                &ScriptedScores::new(&scores),
+                &(),
+                [0.0].into(),
+                config(),
+                1,
+            )
+            .unwrap();
+        assert_eq!(fixed.fx, fit.fx);
+        assert_eq!(fixed.x, fit.x);
+        assert_eq!(fixed.evals, fit.evals);
+    }
+
+    #[test]
+    fn wholly_invalid_initial_population_stops_before_mutation() {
+        let scores = [f64::NAN, f64::NEG_INFINITY, f64::INFINITY, f64::NAN].map(Ok);
+        let problem = ScriptedScores::new(&scores);
+        let fit = DifferentialEvolution::default()
+            .process_with_default_callbacks(&problem, &(), [0.0], config())
+            .unwrap();
+        assert!(matches!(fit.message.status_type, StatusType::Failed));
+        assert_eq!(fit.evals.f(), 4);
+        assert_eq!(problem.calls.get(), 4);
+
+        let problem = ScriptedScores::new(&scores);
+        let fixed = DifferentialEvolution::default()
+            .run_steps(&problem, &(), [0.0].into(), config(), 100)
+            .unwrap();
+        assert!(fixed.fx.is_nan());
+        assert_eq!(fixed.evals.f(), 4);
+        assert_eq!(problem.calls.get(), 4);
+    }
+
+    #[test]
+    fn failing_evaluation_does_not_publish_a_partial_generation() {
+        let problem = ScriptedScores::new(&[
+            Ok(10.0),
+            Ok(11.0),
+            Ok(12.0),
+            Ok(13.0),
+            Ok(1.0),
+            Err("trial failed"),
+        ]);
+        let mut algorithm = DifferentialEvolution::default();
+        let config = config();
+        let mut status = GradientFreeStatus::default();
+        algorithm
+            .initialize(&problem, &mut status, &(), &[0.0].into(), &config)
+            .unwrap();
+
+        assert_eq!(
+            algorithm.step(0, &problem, &mut status, &(), &config),
+            Err("trial failed")
+        );
+        assert_eq!(algorithm.best.fx, 10.0);
+        assert_eq!(algorithm.population[0].fx, 10.0);
+        assert_eq!(status.evals.f(), 5);
     }
 }
