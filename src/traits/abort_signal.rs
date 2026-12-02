@@ -1,6 +1,6 @@
 use dyn_clone::DynClone;
 
-use crate::traits::{Algorithm, Status, Terminator};
+use crate::traits::{Algorithm, Status, StopReason, Terminator};
 use std::ops::ControlFlow;
 
 /// A trait for abort signals.
@@ -26,12 +26,13 @@ where
         _current_step: usize,
         _algorithm: &mut A,
         _problem: &P,
-        _status: &mut S,
+        status: &mut S,
         _args: &U,
         _config: &C,
     ) -> ControlFlow<()> {
         if self.is_aborted() {
             self.reset();
+            status.set_message().set_stop_reason(StopReason::Cancelled);
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())

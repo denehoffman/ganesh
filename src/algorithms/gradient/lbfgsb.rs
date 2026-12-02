@@ -10,7 +10,8 @@ use crate::error::{GaneshError, GaneshResult};
 use crate::traits::transform::{check_checkpoint_transform, check_dimension};
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, Gradient, LineSearch, LineSearchOutput, LineSearchStart,
-    ScalarBound, Status, SupportsParameterNames, Terminator, Transform, TransformedProblem,
+    ScalarBound, Status, StopReason, SupportsParameterNames, Terminator, Transform,
+    TransformedProblem,
 };
 use std::{marker::PhantomData, ops::ControlFlow, sync::Arc};
 
@@ -1043,6 +1044,7 @@ where
                             .succeed_with_message("PROJECTED GRADIENT WITHIN TOLERANCE");
                     } else {
                         status.message.fail_with_message("LINE SEARCH FAILED");
+                        status.message.set_stop_reason(StopReason::NumericalFailure);
                     }
                     return Ok(());
                 }
@@ -1341,6 +1343,10 @@ mod tests {
             .process_with_default_callbacks(&ShiftedQuadratic, &(), [1.0, 0.0], config)
             .unwrap();
         assert_eq!(fit.message.text(), Some("LINE SEARCH FAILED"));
+        assert_eq!(
+            fit.message.stop_reason(),
+            Some(StopReason::NumericalFailure)
+        );
         assert!(matches!(fit.message.status_type, StatusType::Failed));
         assert_eq!(fit.x.get(0), 2.0);
         assert_eq!(fit.fx, 1.0);

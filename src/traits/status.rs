@@ -42,6 +42,54 @@ impl Display for StatusType {
     }
 }
 
+/// The condition that ended an algorithm run.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// A convergence criterion was met.
+    Converged,
+    /// The configured algorithm step limit was reached.
+    StepLimit,
+    /// An abort signal was received.
+    Cancelled,
+    /// The run paused after saving a checkpoint.
+    Checkpoint,
+    /// Further progress could not be detected.
+    Stagnation,
+    /// The solver could not continue with its numerical state.
+    NumericalFailure,
+    /// The starting configuration or state was invalid.
+    InvalidInitialization,
+    /// A status check rejected the run state.
+    InvalidState,
+    /// A caller-supplied callback requested a stop.
+    Callback,
+    /// The annealing schedule reached its minimum temperature.
+    TemperatureLimit,
+    /// The slice sampler exhausted its proposal shrink attempts.
+    SliceShrinkLimit,
+}
+
+impl StopReason {
+    /// The machine-readable name used by JSON summaries and Python bindings.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Converged => "converged",
+            Self::StepLimit => "step_limit",
+            Self::Cancelled => "cancelled",
+            Self::Checkpoint => "checkpoint",
+            Self::Stagnation => "stagnation",
+            Self::NumericalFailure => "numerical_failure",
+            Self::InvalidInitialization => "invalid_initialization",
+            Self::InvalidState => "invalid_state",
+            Self::Callback => "callback",
+            Self::TemperatureLimit => "temperature_limit",
+            Self::SliceShrinkLimit => "slice_shrink_limit",
+        }
+    }
+}
+
 /// A status message for an [`Algorithm`](crate::traits::Algorithm)
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct StatusMessage {
@@ -50,12 +98,15 @@ pub struct StatusMessage {
     /// The internal custom message
     #[serde(default, with = "optional_cow_static_str")]
     pub text: Option<Cow<'static, str>>,
+    #[serde(default)]
+    stop_reason: Option<StopReason>,
 }
 impl StatusMessage {
     /// Reset the status message to uninitialized
     pub fn reset(&mut self) {
         self.status_type = StatusType::Uninitialized;
         self.text = None;
+        self.stop_reason = None;
     }
     /// Set the status message to uninitialized
     pub fn uninitialize(&mut self) {
@@ -168,6 +219,30 @@ impl StatusMessage {
     pub const fn success(&self) -> bool {
         matches!(self.status_type, StatusType::Success)
     }
+
+    /// Returns the reason recorded when the run stopped, if available.
+    pub const fn stop_reason(&self) -> Option<StopReason> {
+        self.stop_reason
+    }
+
+    /// Record why the run is stopping without changing the display or success status.
+    /// Call this after setting a status message, immediately before signalling a stop.
+    pub const fn set_stop_reason(&mut self, reason: StopReason) {
+        self.stop_reason = Some(reason);
+    }
+
+    pub(crate) const fn clear_stop_reason(&mut self) {
+        self.stop_reason = None;
+    }
+
+    pub(crate) fn record_stop(&mut self, fallback: StopReason) {
+        let reason = if self.success() {
+            StopReason::Converged
+        } else {
+            fallback
+        };
+        self.stop_reason.get_or_insert(reason);
+    }
 }
 
 impl Display for StatusMessage {
@@ -231,5 +306,24 @@ pub trait ProgressStatus: Status {
     /// Returns a formatting error if writing into `out` fails.
     fn write_progress(&self, out: &mut String) -> std::fmt::Result {
         write!(out, "status={}", self.message())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_json_round_trips_the_stop_reason_and_reads_old_messages() {
+        let mut message: StatusMessage =
+            serde_json::from_str(r#"{"status_type":"Custom","text":"saved run"}"#).unwrap();
+        assert_eq!(message.stop_reason(), None);
+
+        message.set_stop_reason(StopReason::Checkpoint);
+        let json = serde_json::to_value(&message).unwrap();
+        assert_eq!(json["stop_reason"], StopReason::Checkpoint.as_str());
+        let restored: StatusMessage = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.stop_reason(), Some(StopReason::Checkpoint));
+        assert_eq!(restored.to_string(), "Message: saved run");
     }
 }

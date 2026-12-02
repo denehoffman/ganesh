@@ -8,7 +8,7 @@ use crate::core::{
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::transform::check_dimension;
 use crate::traits::{
-    Algorithm, LogDensity, ProgressStatus, Status, StatusMessage, StatusType,
+    Algorithm, LogDensity, ProgressStatus, Status, StatusMessage, StatusType, StopReason,
     SupportsParameterNames, Transform, TransformedProblem,
 };
 use fastrand::Rng;
@@ -110,6 +110,14 @@ where
     T: RandomScalar,
     B: LinearAlgebra<T>,
 {
+    pub(super) fn summary_message(&self) -> StatusMessage {
+        let mut message = self.message.clone();
+        if message.stop_reason() == Some(StopReason::StepLimit) {
+            message.status_type = StatusType::Success;
+        }
+        message
+    }
+
     pub(crate) fn initialize_walkers<P, U, E>(
         &mut self,
         problem: &P,
@@ -130,6 +138,8 @@ where
                 Err(error) => {
                     self.message
                         .fail_with_message(format!("initial walker {index}: {error}"));
+                    self.message
+                        .set_stop_reason(StopReason::InvalidInitialization);
                     return Ok(());
                 }
             }
@@ -143,6 +153,8 @@ where
                 self.message.fail_with_message(format!(
                     "initial walker {index} must have finite log density"
                 ));
+                self.message
+                    .set_stop_reason(StopReason::InvalidInitialization);
                 return Ok(());
             }
             log_density.push(density);
@@ -243,6 +255,7 @@ where
         }
         if self.log_density.iter().any(|value| value.is_nan()) {
             self.message.fail_with_message("walker log density is NaN");
+            self.message.set_stop_reason(StopReason::NumericalFailure);
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
@@ -487,6 +500,9 @@ where
             status
                 .message
                 .fail_with_message("AIES walk move requires at least three walkers");
+            status
+                .message
+                .set_stop_reason(StopReason::InvalidInitialization);
             return Ok(());
         }
         status.initialize_walkers(
@@ -593,18 +609,9 @@ where
             .first()
             .and_then(|walker| walker.first())
             .map_or(0, Vector::len);
-        let mut message = status.message.clone();
-        if matches!(message.status_type, crate::traits::StatusType::Custom)
-            && message
-                .text()
-                .is_some_and(|text| text.contains("Maximum number of steps reached"))
-        {
-            let text = message.text_or_empty().to_string();
-            message.succeed_with_message(text);
-        }
         Ok(MCMCSummary {
             parameter_names: config.parameter_names.clone(),
-            message,
+            message: status.summary_message(),
             chain: status.chain.clone(),
             evals: status.evals,
             dimension: (walkers, steps, variables),

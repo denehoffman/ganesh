@@ -8,7 +8,7 @@ use crate::core::{
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
-    Algorithm, CostFunction, Status, SupportsParameterNames, Terminator, Transform,
+    Algorithm, CostFunction, Status, StopReason, SupportsParameterNames, Terminator, Transform,
     TransformedProblem,
 };
 use fastrand::Rng;
@@ -406,7 +406,7 @@ where
 }
 
 macro_rules! cmaes_history_terminator {
-    ($terminator:ty, |$algorithm:ident, $this:ident| $condition:expr, $message:literal) => {
+    ($terminator:ty, |$algorithm:ident, $this:ident| $condition:expr, $message:literal, $reason:expr) => {
         impl<T, B, P, U, E>
             Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
             for $terminator
@@ -427,7 +427,8 @@ macro_rules! cmaes_history_terminator {
                 let $algorithm = algorithm;
                 let $this = self;
                 if $condition {
-                    status.set_message().succeed_with_message($message);
+                    status.message.succeed_with_message($message);
+                    status.message.set_stop_reason($reason);
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
@@ -440,17 +441,20 @@ macro_rules! cmaes_history_terminator {
 cmaes_history_terminator!(
     CMAESEqualFunValuesTerminator,
     |algorithm, _this| algorithm.equal_fun_values(),
-    "EQUAL FUNCTION VALUES"
+    "EQUAL FUNCTION VALUES",
+    StopReason::Stagnation
 );
 cmaes_history_terminator!(
     CMAESStagnationTerminator,
     |algorithm, _this| algorithm.stagnated(),
-    "STAGNATION"
+    "STAGNATION",
+    StopReason::Stagnation
 );
 cmaes_history_terminator!(
     CMAESTolFunTerminator<T>,
     |algorithm, this| algorithm.tol_fun(this.eps_abs),
-    "TOL FUN"
+    "TOL FUN",
+    StopReason::Converged
 );
 cmaes_history_terminator!(
     CMAESTolXTerminator<T>,
@@ -462,7 +466,8 @@ cmaes_history_terminator!(
         };
         algorithm.tol_x(tolerance)
     },
-    "TOL X"
+    "TOL X",
+    StopReason::Converged
 );
 
 impl<T, B, P, U, E> Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
@@ -533,6 +538,7 @@ where
             status
                 .set_message()
                 .succeed_with_message("CONDITION COVARIANCE");
+            status.message.set_stop_reason(StopReason::NumericalFailure);
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -568,6 +574,7 @@ where
         });
         if algorithm.sigma * maximum.sqrt() > self.max_growth * algorithm.initial_sigma {
             status.set_message().succeed_with_message("TOL X UP");
+            status.message.set_stop_reason(StopReason::NumericalFailure);
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -610,6 +617,7 @@ where
             });
             if unchanged {
                 status.set_message().succeed_with_message("NO EFFECT AXIS");
+                status.message.set_stop_reason(StopReason::Stagnation);
                 return ControlFlow::Break(());
             }
         }
@@ -644,6 +652,7 @@ where
                 == algorithm.mean.get(coordinate)
             {
                 status.set_message().succeed_with_message("NO EFFECT COORD");
+                status.message.set_stop_reason(StopReason::Stagnation);
                 return ControlFlow::Break(());
             }
         }
@@ -787,6 +796,7 @@ where
             status
                 .set_message()
                 .fail_with_message("COVARIANCE EIGENDECOMPOSITION FAILED");
+            status.message.set_stop_reason(StopReason::NumericalFailure);
             return Ok(());
         };
         let clamped: Vector<T, B> = Vector::from_vec(

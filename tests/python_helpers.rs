@@ -17,7 +17,7 @@ fn python_max_steps_zero_stops_after_initializing() {
     use ganesh::{
         algorithms::gradient_free::{DifferentialEvolution, DifferentialEvolutionConfig},
         core::{Callbacks, MaxSteps},
-        python::PyMaxSteps,
+        python::{PyMaxSteps, PyStatusMessage},
         test_functions::Rosenbrock,
         traits::Algorithm,
     };
@@ -49,4 +49,15 @@ fn python_max_steps_zero_stops_after_initializing() {
         summary.message.text(),
         Some("Maximum number of steps reached (0)")
     );
+    Python::attach(|py| {
+        let message = Py::new(py, PyStatusMessage::from(summary.message)).unwrap();
+        assert_eq!(
+            message
+                .getattr(py, "stop_reason")
+                .unwrap()
+                .extract::<String>(py)
+                .unwrap(),
+            "step_limit"
+        );
+    });
 }

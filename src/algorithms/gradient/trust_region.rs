@@ -571,6 +571,10 @@ mod tests {
             .run_steps(&Quadratic, &(), input, TrustRegionConfig::default(), 1)
             .unwrap();
         assert!(result.message.success());
+        assert_eq!(
+            result.message.stop_reason(),
+            Some(crate::traits::StopReason::Converged)
+        );
         assert!(result.fx < 1e-14);
         assert_eq!(fixed.fx, result.fx);
     }

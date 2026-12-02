@@ -7,7 +7,8 @@ use crate::core::{
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
-    Algorithm, CostFunction, SupportsParameterNames, Terminator, Transform, TransformedProblem,
+    Algorithm, CostFunction, StopReason, SupportsParameterNames, Terminator, Transform,
+    TransformedProblem,
 };
 use dyn_clone::DynClone;
 use fastrand::Rng;
@@ -185,11 +186,12 @@ where
         _current_step: usize,
         algorithm: &mut SimulatedAnnealing<T, B>,
         _problem: &P,
-        _status: &mut GradientFreeStatus<T, B>,
+        status: &mut GradientFreeStatus<T, B>,
         _args: &U,
         _config: &SimulatedAnnealingConfig<T, B>,
     ) -> ControlFlow<()> {
         if algorithm.temperature < self.min_temperature {
+            status.message.set_stop_reason(StopReason::TemperatureLimit);
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
