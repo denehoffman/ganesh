@@ -727,6 +727,7 @@ mod tests {
             assert_eq!(driven.x, fixed.x);
             assert_eq!(driven.fx, fixed.fx);
             assert_eq!(driven.evals, fixed.evals + EvalCounts::new(0, 0, 1));
+            assert_eq!(driven.message.completed_steps(), Some(steps));
         }
     }
 

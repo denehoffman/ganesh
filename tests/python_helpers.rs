@@ -59,5 +59,13 @@ fn python_max_steps_zero_stops_after_initializing() {
                 .unwrap(),
             "step_limit"
         );
+        assert_eq!(
+            message
+                .getattr(py, "completed_steps")
+                .unwrap()
+                .extract::<usize>(py)
+                .unwrap(),
+            0
+        );
     });
 }

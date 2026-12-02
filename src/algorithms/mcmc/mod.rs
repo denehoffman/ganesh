@@ -351,6 +351,7 @@ mod transition_tests {
             format!("Maximum number of steps reached ({steps})")
         );
         assert_eq!(summary.dimension, (3, 2, 1));
+        assert_eq!(summary.message.completed_steps(), Some(steps));
         assert!(summary.evals.f() >= 3 * (steps + 1));
     }
 

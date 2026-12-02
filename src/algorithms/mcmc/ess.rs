@@ -968,6 +968,7 @@ mod tests {
             result.message.stop_reason(),
             Some(StopReason::SliceShrinkLimit)
         );
+        assert_eq!(result.message.completed_steps(), Some(0));
         assert_eq!(
             result.message.text(),
             Some("ESS slice shrink limit reached")
