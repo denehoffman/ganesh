@@ -680,9 +680,14 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         self.direction_scale = config.direction_scale;
-        status.initialize_walkers(&transformed, args, &init.walkers, config.chain_storage)
+        status.initialize_walkers(
+            problem,
+            args,
+            &init.walkers,
+            config.transform.as_deref(),
+            config.chain_storage,
+        )
     }
 
     fn step(

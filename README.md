@@ -303,6 +303,10 @@ Rust transforms can implement `Transform::log_abs_det_jacobian` for a one-to-one
 sampling chart and return negative infinity outside its domain. AIES and ESS
 report a failed run when the transform cannot supply a sampling density.
 
+Every starting walker must have finite coordinates and finite log density in
+the sampling chart. AIES and ESS check the entire ensemble's geometry before
+calling the density and retain initial samples only after every walker passes.
+
 ### Periodic parameters
 
 [`PeriodicTransform`](https://docs.rs/ganesh/latest/ganesh/traits/struct.PeriodicTransform.html)
