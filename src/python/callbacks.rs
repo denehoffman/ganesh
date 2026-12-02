@@ -35,6 +35,8 @@ fn positive(value: f64, name: &str) -> PyResult<()> {
 }
 
 /// Python-visible settings for Ganesh's maximum-step terminator.
+///
+/// A limit of zero runs initialization and postprocessing only.
 #[pyclass(name = "MaxSteps", frozen, from_py_object)]
 #[derive(Clone, Copy, Debug)]
 pub struct PyMaxSteps {
@@ -44,13 +46,8 @@ pub struct PyMaxSteps {
 #[pymethods]
 impl PyMaxSteps {
     #[new]
-    fn new(steps: usize) -> PyResult<Self> {
-        if steps == 0 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "steps must be greater than zero",
-            ));
-        }
-        Ok(Self { steps })
+    const fn new(steps: usize) -> Self {
+        Self { steps }
     }
 
     #[getter]

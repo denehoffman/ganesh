@@ -4,6 +4,8 @@ use crate::{
 };
 use std::convert::Infallible;
 
+use super::algorithm::run_until_terminated;
+
 /// A trait for algorithms which can save and restore step-boundary checkpoints.
 pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
     Algorithm<P, S, U, E>
@@ -23,7 +25,8 @@ pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
     /// Continue processing from a prior checkpoint.
     ///
     /// This resumes from the saved `next_step` boundary recorded in the checkpoint rather than
-    /// rerunning initialization.
+    /// rerunning initialization. The status invariant and terminator start checks run at
+    /// that boundary before another step can execute.
     ///
     /// # Errors
     ///
@@ -42,29 +45,17 @@ pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
         C: Into<Callbacks<Self, P, S, U, E, Self::Config>>,
         Self: Sized,
     {
-        let (mut status, mut current_step) = self.restore(checkpoint, &config);
+        let (mut status, next_step) = self.restore(checkpoint, &config);
         let mut cbs: Callbacks<Self, P, S, U, E, Self::Config> = callbacks.into();
-        if status.check_invariants().is_continue() {
-            loop {
-                self.step(current_step, problem, &mut status, args, &config)?;
-
-                if status.check_invariants().is_break()
-                    || cbs
-                        .check_for_termination(
-                            current_step,
-                            self,
-                            problem,
-                            &mut status,
-                            args,
-                            &config,
-                        )
-                        .is_break()
-                {
-                    break;
-                }
-                current_step += 1;
-            }
-        }
+        let current_step = run_until_terminated(
+            self,
+            problem,
+            args,
+            &config,
+            &mut status,
+            &mut cbs,
+            next_step,
+        )?;
         self.postprocessing(problem, &mut status, args, &config)?;
         self.summarize(current_step, problem, &status, args, &init, &config)
     }

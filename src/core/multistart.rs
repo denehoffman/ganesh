@@ -369,7 +369,7 @@ mod tests {
         }
 
         fn default_callbacks() -> Callbacks<Self, (), DummyStatus, (), Infallible, Self::Config> {
-            Callbacks::empty().with_terminator(MaxSteps(0))
+            Callbacks::empty().with_terminator(MaxSteps(1))
         }
     }
 
