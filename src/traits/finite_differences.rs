@@ -1,7 +1,7 @@
 //! Numerical derivatives for objectives defined on an external-coordinate box.
 
 use super::{Bounds, GradientHessian, ScalarBound, ValueGradientHessian};
-use crate::core::{LinearAlgebra, Matrix, NalgebraProvider, RealScalar, Vector};
+use crate::core::{EvaluationBudget, LinearAlgebra, Matrix, NalgebraProvider, RealScalar, Vector};
 use crate::error::{FiniteDifferenceError, GaneshError, GaneshResult};
 use crate::traits::{CostFunction, Gradient};
 use std::borrow::Cow;
@@ -44,6 +44,7 @@ where
 {
     problem: &'a P,
     bounds: Bounds<T, B>,
+    budget: Option<&'a EvaluationBudget>,
 }
 
 impl<'a, P, T, B> BoundedFiniteDifferences<'a, P, T, B>
@@ -59,7 +60,25 @@ where
         Ok(Self {
             problem,
             bounds: Bounds::new(bounds)?,
+            budget: None,
         })
+    }
+
+    /// Charge every objective invocation, including each finite-difference probe, to this budget.
+    pub const fn with_evaluation_budget(mut self, budget: &'a EvaluationBudget) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    fn evaluate_value<U, E>(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E>
+    where
+        P: CostFunction<T, B, U, E>,
+    {
+        let evaluate = || self.problem.evaluate(x, args);
+        self.budget.map_or_else(
+            || evaluate().map_err(GaneshError::Evaluation),
+            |budget| budget.evaluate(evaluate),
+        )
     }
 
     fn validate(&self, x: &Vector<T, B>) -> Result<(), FiniteDifferenceError> {
@@ -97,9 +116,7 @@ where
                 .ok_or(FiniteDifferenceError::NoFeasibleProbe { index })?;
             let values = stencil.sample(&mut base, |probe| {
                 work.set(index, probe);
-                self.problem
-                    .evaluate(&work, args)
-                    .map_err(GaneshError::Evaluation)
+                self.evaluate_value(&work, args)
             })?;
             work.set(index, center);
             gradient.set(index, values.derivative(|value| *value));
@@ -146,9 +163,7 @@ where
 {
     fn evaluate(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E> {
         self.validate(x)?;
-        self.problem
-            .evaluate(x, args)
-            .map_err(GaneshError::Evaluation)
+        self.evaluate_value(x, args)
     }
 
     fn is_recoverable_trial_error(&self, error: &GaneshError<E>) -> bool {
