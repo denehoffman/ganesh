@@ -15,6 +15,26 @@ pub(crate) fn check_dimension(geometry: &str, actual: usize, expected: usize) ->
     Ok(())
 }
 
+pub(crate) fn check_checkpoint_transform<T: RealScalar, B: LinearAlgebra<T>>(
+    transform: Option<&dyn Transform<T, B>>,
+    internal: &Vector<T, B>,
+    saved_external_dimension: usize,
+) -> GaneshResult<()> {
+    let external_dimension = transform.map_or_else(
+        || Ok(internal.len()),
+        |transform| {
+            transform
+                .try_to_external(internal)
+                .map(|external| external.len())
+        },
+    )?;
+    check_dimension(
+        "checkpoint external coordinates",
+        external_dimension,
+        saved_external_dimension,
+    )
+}
+
 /// A differentiable coordinate transform used by linear-algebra-generic algorithms.
 pub trait Transform<T, B>: Send + Sync
 where

@@ -161,6 +161,11 @@ differences use `ganesh::error::GaneshError<E>`. The `Evaluation(E)` variant car
 callback error. Use `Transform::try_to_internal` and `Transform::try_to_external` for checked
 conversion with built-in transforms and their compositions.
 
+L-BFGS-B and Nelder–Mead check saved geometry before restoring a checkpoint. `restore` and
+`process_from_checkpoint` return `GaneshError::ConfigError` for incompatible dimensions or
+saved state. Resume with the original objective and coordinate mapping because the solver reuses
+saved evaluations.
+
 ## Algorithms
 
 At the moment, `ganesh` contains the following [`Algorithm`](https://docs.rs/ganesh/latest/ganesh/traits/algorithm/trait.Algorithm.html)s:

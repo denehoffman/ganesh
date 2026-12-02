@@ -5,7 +5,7 @@ use crate::core::{
     Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
-use crate::traits::transform::check_dimension;
+use crate::traits::transform::{check_checkpoint_transform, check_dimension};
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, CostFunction, Status, SupportsParameterNames, Terminator,
     Transform, TransformedProblem,
@@ -327,6 +327,35 @@ pub struct NelderMeadCheckpoint<T: RealScalar, B: LinearAlgebra<T>> {
     relative_volume: T,
     status: GradientFreeStatus<T, B>,
     next_step: usize,
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> NelderMeadCheckpoint<T, B> {
+    fn validate(&self, config: &NelderMeadConfig<T, B>) -> GaneshResult<()> {
+        let dimension = self.coordinate_sum.len();
+        if dimension == 0 || self.simplex.len() != dimension + 1 {
+            return Err(GaneshError::ConfigError(
+                "the Nelder–Mead checkpoint must contain a simplex with dimension plus one vertices".into(),
+            ));
+        }
+        check_dimension(
+            "saved initial best vertex",
+            self.initial_best.len(),
+            dimension,
+        )?;
+        check_dimension(
+            "saved initial worst vertex",
+            self.initial_worst.len(),
+            dimension,
+        )?;
+        for (vertex, _) in &self.simplex {
+            check_dimension("saved simplex vertex", vertex.len(), dimension)?;
+        }
+        check_checkpoint_transform(
+            config.transform.as_deref(),
+            &self.simplex[0].0,
+            self.status.x.len(),
+        )
+    }
 }
 
 impl<T, B> Default for NelderMead<T, B>
@@ -781,8 +810,9 @@ where
     fn restore(
         &mut self,
         checkpoint: &Self::Checkpoint,
-        _config: &Self::Config,
-    ) -> (GradientFreeStatus<T, B>, usize) {
+        config: &Self::Config,
+    ) -> GaneshResult<(GradientFreeStatus<T, B>, usize)> {
+        checkpoint.validate(config)?;
         self.simplex = checkpoint
             .simplex
             .iter()
@@ -795,7 +825,7 @@ where
         self.initial_best = checkpoint.initial_best.clone();
         self.initial_worst = checkpoint.initial_worst.clone();
         self.relative_volume = checkpoint.relative_volume;
-        (checkpoint.status.clone(), checkpoint.next_step)
+        Ok((checkpoint.status.clone(), checkpoint.next_step))
     }
 }
 
