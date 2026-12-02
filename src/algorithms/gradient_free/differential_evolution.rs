@@ -357,9 +357,22 @@ where
                 return Ok(());
             }
         };
-        self.initialize_population(&transformed, args, position, config)?;
+        let exhausted_limit = match self.initialize_population(&transformed, args, position, config)
+        {
+            Ok(()) => None,
+            Err(error) => {
+                let limit = transformed.exhausted_evaluation_limit(&error);
+                if limit.is_none() || self.population.is_empty() || !self.best.fx.is_finite() {
+                    return Err(error);
+                }
+                limit
+            }
+        };
         status.evals.record_many_f(self.population.len());
         status.initialize(transformed.to_external(&self.best.x), self.best.fx);
+        if let Some(limit) = exhausted_limit {
+            status.stop_at_evaluation_limit(limit);
+        }
         Ok(())
     }
 
@@ -372,7 +385,13 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.evolve_generation(&transformed, args, config, &mut status.evals)?;
+        if let Err(error) = self.evolve_generation(&transformed, args, config, &mut status.evals) {
+            let Some(limit) = transformed.exhausted_evaluation_limit(&error) else {
+                return Err(error);
+            };
+            status.stop_at_evaluation_limit(limit);
+            return Ok(());
+        }
         status.set_position(transformed.to_external(&self.best.x), self.best.fx);
         Ok(())
     }
@@ -418,7 +437,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::StatusType;
+    use crate::{
+        core::EvaluationBudget,
+        traits::{StatusType, StopReason},
+    };
     use std::cell::Cell;
 
     struct ScriptedScores<'a> {
@@ -541,5 +563,63 @@ mod tests {
         assert_eq!(algorithm.best.fx, 10.0);
         assert_eq!(algorithm.population[0].fx, 10.0);
         assert_eq!(status.evals.f(), 5);
+    }
+
+    #[test]
+    fn evaluation_limit_keeps_the_last_complete_generation() {
+        let scores = [10.0, 11.0, 12.0, 13.0, 6.0, 7.0, 8.0, 9.0, 1.0, 2.0].map(Ok);
+        let problem = ScriptedScores::new(&scores);
+        let budget = EvaluationBudget::new(scores.len());
+        let mut algorithm = DifferentialEvolution::<f64>::default();
+        let fit = algorithm
+            .process_with_default_callbacks(&budget.value_only(&problem), &(), [0.0], config())
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert!(!fit.message.success());
+        assert_eq!(fit.message.completed_steps(), Some(1));
+        let message = serde_json::to_value(&fit.message).unwrap();
+        assert_eq!(message["stop_reason"], "evaluation_limit");
+        assert_eq!(fit.fx, 6.0);
+        assert_eq!(fit.evals.f(), scores.len());
+        assert_eq!(problem.calls.get(), budget.attempted());
+        assert_eq!(
+            algorithm
+                .population
+                .iter()
+                .map(|candidate| candidate.fx)
+                .collect::<Vec<_>>(),
+            [6.0, 7.0, 8.0, 9.0]
+        );
+    }
+
+    #[test]
+    fn evaluation_limit_can_return_a_finite_initial_candidate() {
+        let scores = [f64::NAN, 5.0].map(Ok);
+        let problem = ScriptedScores::new(&scores);
+        let mut algorithm = DifferentialEvolution::<f64>::default();
+        let budget = EvaluationBudget::new(scores.len());
+        let fit = algorithm
+            .process_with_default_callbacks(&budget.value_only(&problem), &(), [0.0], config())
+            .unwrap();
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(0));
+        assert_eq!(fit.fx, 5.0);
+        assert_eq!(fit.evals.f(), 2);
+
+        for limit in [0, 1] {
+            let problem = ScriptedScores::new(&scores[..limit]);
+            let budget = EvaluationBudget::new(limit);
+            let result = algorithm.process_with_default_callbacks(
+                &budget.value_only(&problem),
+                &(),
+                [0.0],
+                config(),
+            );
+            assert!(
+                matches!(result, Err(GaneshError::EvaluationLimit { limit: stop }) if stop == limit)
+            );
+            assert_eq!(problem.calls.get(), limit);
+        }
     }
 }

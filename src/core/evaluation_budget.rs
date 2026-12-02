@@ -80,6 +80,10 @@ where
     fn is_recoverable_trial_error(&self, error: &GaneshError<E>) -> bool {
         matches!(error, GaneshError::Evaluation(error) if self.problem.is_recoverable_trial_error(error))
     }
+
+    fn exhausted_evaluation_limit(&self, error: &GaneshError<E>) -> Option<usize> {
+        error.exhausted_evaluation_limit(|error| self.problem.exhausted_evaluation_limit(error))
+    }
 }
 
 impl<P, T, B, U, E> Gradient<T, B, U, GaneshError<E>> for BudgetedObjective<'_, P>

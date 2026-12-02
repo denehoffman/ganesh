@@ -164,10 +164,17 @@ Use `ganesh::core::EvaluationBudget::new(limit)` to put a hard cap on calls to a
 objective or log density, then pass `&budget.value_only(&problem)` to the solver. For
 `BoundedFiniteDifferences`, attach the budget with `.with_evaluation_budget(&budget)` so each
 feasible probe is counted. `budget.attempted()` includes calls that returned an error. When a
-required call would exceed the cap, the solver propagates `GaneshError::EvaluationLimit`. If the
-cap blocks an optional final Hessian, the fit remains available with unavailable uncertainty.
+required call would exceed the cap, the default behavior is to propagate `GaneshError::EvaluationLimit`.
+If the cap blocks an optional final Hessian, the fit remains available with unavailable uncertainty.
 For custom analytic or fused callbacks, use `budget.evaluate(|| ...)` at the invocation you
 want to count. Each invocation reserves one call, even when it returns several quantities.
+
+Differential evolution can return a fit with `StopReason::EvaluationLimit` from `process` and
+its default-callback variants. During an interrupted generation it returns the best point from
+the last committed population, and reports evaluations spent on the unfinished generation.
+If initialization runs out of budget, the best finite point already evaluated is available.
+With no finite point, the error propagates. The fixed-generation `run_steps` API propagates
+budget exhaustion as an error.
 
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`

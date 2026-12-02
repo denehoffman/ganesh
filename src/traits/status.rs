@@ -69,6 +69,8 @@ pub enum StopReason {
     TemperatureLimit,
     /// The slice sampler exhausted its proposal shrink attempts.
     SliceShrinkLimit,
+    /// A required evaluation would have exceeded the evaluation budget.
+    EvaluationLimit,
 }
 
 impl StopReason {
@@ -86,6 +88,7 @@ impl StopReason {
             Self::Callback => "callback",
             Self::TemperatureLimit => "temperature_limit",
             Self::SliceShrinkLimit => "slice_shrink_limit",
+            Self::EvaluationLimit => "evaluation_limit",
         }
     }
 }

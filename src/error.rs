@@ -27,6 +27,19 @@ pub enum GaneshError<E = Infallible> {
     Evaluation(E),
 }
 
+impl<E> GaneshError<E> {
+    pub(crate) fn exhausted_evaluation_limit(
+        &self,
+        from_evaluation: impl FnOnce(&E) -> Option<usize>,
+    ) -> Option<usize> {
+        match self {
+            Self::EvaluationLimit { limit } => Some(*limit),
+            Self::Evaluation(error) => from_evaluation(error),
+            _ => None,
+        }
+    }
+}
+
 impl GaneshError {
     /// Carry a setup error into a result that can also contain callback errors of type `E`.
     pub fn with_evaluation_error<E>(self) -> GaneshError<E> {

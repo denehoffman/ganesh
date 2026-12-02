@@ -56,7 +56,8 @@ where
         if matches!(
             self.message.status_type,
             StatusType::Success | StatusType::Failed
-        ) {
+        ) || self.message.stop_reason() == Some(StopReason::EvaluationLimit)
+        {
             return ControlFlow::Break(());
         }
         if !self.fx.is_finite() {
@@ -85,6 +86,12 @@ where
         self.message.fail_with_message(error.to_string());
         self.message
             .set_stop_reason(StopReason::InvalidInitialization);
+    }
+
+    pub(crate) fn stop_at_evaluation_limit(&mut self, limit: usize) {
+        self.message
+            .custom(format!("Evaluation budget exhausted ({limit} calls)"));
+        self.message.set_stop_reason(StopReason::EvaluationLimit);
     }
 
     /// Update the best position.

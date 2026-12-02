@@ -1085,6 +1085,10 @@ where
     fn is_recoverable_trial_error(&self, error: &E) -> bool {
         self.problem.is_recoverable_trial_error(error)
     }
+
+    fn exhausted_evaluation_limit(&self, error: &E) -> Option<usize> {
+        self.problem.exhausted_evaluation_limit(error)
+    }
 }
 
 impl<P, T, B, U, E> Gradient<T, B, U, E> for TransformedProblem<'_, P, T, B>

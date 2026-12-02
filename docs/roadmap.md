@@ -31,8 +31,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 
 - [x] Expose machine-readable stop reasons in Rust, JSON, and Python (§3.1, `ede0fea`).
 - [x] Report completed steps on fresh and resumed results (§3.1, `f6eb3ff`).
-- [x] Enforce hard limits on value, log-density, and finite-difference calls (§3.2).
-- [ ] Return the last usable fit on evaluation-budget stops and integrate budgets with analytic and fused solver hooks (§3.2).
+- [x] Enforce hard limits on value, log-density, and finite-difference calls (§3.2, `d54cb70`).
+- [x] Return the last usable differential evolution fit on evaluation-budget stops (§3.2).
+- [ ] Extend partial results to other solvers and integrate budgets with analytic and fused solver hooks (§3.2).
 - [ ] Add rank and identifiability to uncertainty reporting and exercise a downstream laddu migration (§3.3, §9.4).
 - [ ] Share common minimization summary construction and line-search probe handling (§3.6–7).
 - [ ] Simplify observer snapshots, parameter validation, and closure-based objectives (§3.5, §3.9–10).
