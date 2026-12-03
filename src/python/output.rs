@@ -145,11 +145,38 @@ impl PyMinimizationSummary {
             .collect();
         matrix_to_py(py, rows, cols, values).map(Some)
     }
-    /// Explanation of a failed uncertainty estimate, or None otherwise.
+    /// Numerical rank of the final Hessian, or None when unavailable.
+    #[getter]
+    fn uncertainty_rank(&self) -> Option<usize> {
+        self.inner.uncertainty.rank()
+    }
+    /// Absolute eigenvalue cutoff used to determine the rank, or None when unavailable.
+    #[getter]
+    const fn uncertainty_eigenvalue_tolerance(&self) -> Option<f64> {
+        self.inner.uncertainty.eigenvalue_tolerance()
+    }
+    /// One row per unresolved direction in external parameter coordinates, or None otherwise.
+    #[getter]
+    fn unresolved_directions(&self, py: Python<'_>) -> PyResult<Option<Py<PyArray2<f64>>>> {
+        let Uncertainty::RankDeficient {
+            unresolved_directions,
+            ..
+        } = &self.inner.uncertainty
+        else {
+            return Ok(None);
+        };
+        let values = unresolved_directions
+            .iter()
+            .flat_map(|direction| direction.to_vec())
+            .collect();
+        matrix_to_py(py, unresolved_directions.len(), self.inner.x.len(), values).map(Some)
+    }
+    /// Explanation of why full parameter uncertainty is unavailable, or None otherwise.
     #[getter]
     fn uncertainty_failure(&self) -> Option<String> {
         match &self.inner.uncertainty {
             Uncertainty::Unavailable { reason } => Some(reason.to_string()),
+            Uncertainty::RankDeficient { .. } => Some("rank-deficient final Hessian".into()),
             _ => None,
         }
     }
