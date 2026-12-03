@@ -43,12 +43,17 @@ impl EvaluationBudget {
     /// Returns [`GaneshError::EvaluationLimit`] if no call remains, or
     /// [`GaneshError::Evaluation`] if the evaluation returns an error.
     pub fn evaluate<T, E>(&self, evaluate: impl FnOnce() -> Result<T, E>) -> GaneshResult<T, E> {
+        self.reserve()?;
+        evaluate().map_err(GaneshError::Evaluation)
+    }
+
+    pub(crate) fn reserve<E>(&self) -> GaneshResult<(), E> {
         self.attempted
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |attempted| {
                 (attempted < self.limit).then(|| attempted + 1)
             })
-            .map_err(|_| GaneshError::EvaluationLimit { limit: self.limit })?;
-        evaluate().map_err(GaneshError::Evaluation)
+            .map(|_| ())
+            .map_err(|_| GaneshError::EvaluationLimit { limit: self.limit })
     }
 
     /// Wrap a value-only cost function or log density. Derivatives requested from the adapter

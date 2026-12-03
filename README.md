@@ -155,7 +155,7 @@ budget reports success with `StopReason::StepLimit`. Older JSON summaries can om
 Construct custom `StatusMessage` values with `StatusMessage::default()` and its setters.
 
 `result.message.completed_steps()` in Rust and `result.message.completed_steps` in Python
-report the total steps that reached the post-step callback boundary. The count includes saved
+report the total steps that reached the post-step termination checks. The count includes saved
 steps on resume. For example, resuming at step 500 with `MaxSteps(800)` reports 800 after
 300 more completed steps. Samplers report completed sweeps independently of how many draws they
 keep. JSON summaries include `completed_steps` on the message.
@@ -232,6 +232,27 @@ At the moment, `ganesh` contains the following [`Algorithm`](https://docs.rs/gan
 
 All algorithms are written in pure Rust, including [`L-BFGS-B`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/lbfgsb/struct.LBFGSB.html), which is typically a binding to
 `FORTRAN` code in other crates.
+
+### Certified global minimization
+
+Enable `certified` to use `ganesh::algorithms::global::CertifiedMinimizer`, backed by maryada.
+Supply a finite box and an interval callback that encloses the same continuous objective on every
+sub-box, including singletons. The requested absolute tolerance is measured in objective units.
+
+Run it with `Algorithm::process`, a `CertifiedConfig`, and `()` in the initial-state slot.
+Each step processes one domain. `MaxSteps` limits domain steps, and
+`CertifiedConfig::with_max_evaluations` caps objective calls for that run. Save the frontier with
+`save_checkpoint()` and resume through `CheckpointableAlgorithm::process_from_checkpoint` using the
+same objective and box. The result reports the minimum-value enclosure and the best evaluated
+point with its own enclosure. `StopReason::Converged` means the absolute gap was certified.
+Budget stops and `SearchExhausted` can return a wider enclosure.
+
+Run the [multimodal example](examples/certified_global/main.rs) to pause and resume a search with two
+known global minima.
+
+```shell
+cargo run --release --features certified --example certified_global
+```
 
 ## Examples
 

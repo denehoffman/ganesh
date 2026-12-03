@@ -1,3 +1,6 @@
+/// Certified global optimization over finite boxes.
+#[cfg(feature = "certified")]
+pub mod global;
 /// Various gradient-based optimization algorithms.
 pub mod gradient;
 /// Various gradient-free optimization algorithms.

@@ -21,6 +21,8 @@
 //! Rust precision is selected through type parameters, so `f32` and `f64` can coexist without
 //! feature switching. The optional `python` feature provides reusable `pyo3` configuration and
 //! result types for downstream extension modules without turning this crate into a Python package.
+//! The optional `certified` feature adds finite-box global minimization with interval enclosures
+//! in `algorithms::global`.
 //!
 //! The `backend-ndarray` feature deliberately does not choose an `ndarray-linalg` LAPACK source.
 //! Applications using it should depend on `ndarray-linalg` directly and enable exactly one of its
