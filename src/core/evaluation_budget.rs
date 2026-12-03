@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
-    core::{LinearAlgebra, RealScalar, Vector},
+    core::{LinearAlgebra, Matrix, RealScalar, Vector},
     error::{GaneshError, GaneshResult},
-    traits::{CostFunction, Gradient, LogDensity},
+    traits::{CostFunction, Gradient, GradientHessian, LogDensity, ValueGradientHessian},
 };
 
 /// A hard cap on calls to a user evaluation function.
@@ -59,12 +59,32 @@ impl EvaluationBudget {
             budget: self,
         }
     }
+
+    /// Wrap an objective and forward its value, derivative, and fused evaluations.
+    ///
+    /// Each method dispatched to the wrapped objective costs one call. This includes fused
+    /// methods that return several quantities. Any work inside those methods, including default
+    /// finite differences, is part of that one call. Use [`Self::value_only`] or
+    /// [`crate::traits::BoundedFiniteDifferences::with_evaluation_budget`] for a cap on individual
+    /// numerical probes.
+    pub const fn with_derivatives<'a, P>(
+        &'a self,
+        problem: &'a P,
+    ) -> BudgetedGradientObjective<'a, P> {
+        BudgetedGradientObjective(self.value_only(problem))
+    }
 }
 
 /// A value-only objective or log density adapted by [`EvaluationBudget::value_only`].
 pub struct BudgetedObjective<'a, P> {
     problem: &'a P,
     budget: &'a EvaluationBudget,
+}
+
+impl<P> BudgetedObjective<'_, P> {
+    fn invoke<T, E>(&self, evaluate: impl FnOnce(&P) -> Result<T, E>) -> GaneshResult<T, E> {
+        self.budget.evaluate(|| evaluate(self.problem))
+    }
 }
 
 impl<P, T, B, U, E> CostFunction<T, B, U, GaneshError<E>> for BudgetedObjective<'_, P>
@@ -74,7 +94,7 @@ where
     P: CostFunction<T, B, U, E>,
 {
     fn evaluate(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E> {
-        self.budget.evaluate(|| self.problem.evaluate(x, args))
+        self.invoke(|problem| problem.evaluate(x, args))
     }
 
     fn is_recoverable_trial_error(&self, error: &GaneshError<E>) -> bool {
@@ -101,6 +121,70 @@ where
     P: LogDensity<T, B, U, E>,
 {
     fn log_density(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E> {
-        self.budget.evaluate(|| self.problem.log_density(x, args))
+        self.invoke(|problem| problem.log_density(x, args))
+    }
+}
+
+/// An objective with its derivative implementations preserved by [`EvaluationBudget::with_derivatives`].
+pub struct BudgetedGradientObjective<'a, P>(BudgetedObjective<'a, P>);
+
+impl<P, T, B, U, E> CostFunction<T, B, U, GaneshError<E>> for BudgetedGradientObjective<'_, P>
+where
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+    P: CostFunction<T, B, U, E>,
+{
+    fn evaluate(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E> {
+        self.0.evaluate(x, args)
+    }
+
+    fn is_recoverable_trial_error(&self, error: &GaneshError<E>) -> bool {
+        self.0.is_recoverable_trial_error(error)
+    }
+
+    fn exhausted_evaluation_limit(&self, error: &GaneshError<E>) -> Option<usize> {
+        self.0.exhausted_evaluation_limit(error)
+    }
+}
+
+impl<P, T, B, U, E> Gradient<T, B, U, GaneshError<E>> for BudgetedGradientObjective<'_, P>
+where
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+    P: Gradient<T, B, U, E>,
+{
+    fn gradient(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<Vector<T, B>, E> {
+        self.0.invoke(|problem| problem.gradient(x, args))
+    }
+
+    fn hessian(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<Matrix<T, B>, E> {
+        self.0.invoke(|problem| problem.hessian(x, args))
+    }
+
+    fn evaluate_with_gradient(
+        &self,
+        x: &Vector<T, B>,
+        args: &U,
+    ) -> GaneshResult<(T, Vector<T, B>), E> {
+        self.0
+            .invoke(|problem| problem.evaluate_with_gradient(x, args))
+    }
+
+    fn gradient_with_hessian(
+        &self,
+        x: &Vector<T, B>,
+        args: &U,
+    ) -> GaneshResult<GradientHessian<T, B>, E> {
+        self.0
+            .invoke(|problem| problem.gradient_with_hessian(x, args))
+    }
+
+    fn evaluate_with_gradient_and_hessian(
+        &self,
+        x: &Vector<T, B>,
+        args: &U,
+    ) -> GaneshResult<ValueGradientHessian<T, B>, E> {
+        self.0
+            .invoke(|problem| problem.evaluate_with_gradient_and_hessian(x, args))
     }
 }

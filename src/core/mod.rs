@@ -23,7 +23,7 @@ pub use eval_counts::EvalCounts;
 
 /// Opt-in limits on calls to an objective.
 pub mod evaluation_budget;
-pub use evaluation_budget::{BudgetedObjective, EvaluationBudget};
+pub use evaluation_budget::{BudgetedGradientObjective, BudgetedObjective, EvaluationBudget};
 
 /// Scalar support shared by current and future generic optimizer APIs.
 pub mod scalar;
