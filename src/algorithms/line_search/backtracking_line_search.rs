@@ -1,3 +1,4 @@
+use super::{reject_trial, SearchLine};
 use crate::core::{EvalCounts, LinearAlgebra, NalgebraProvider, RealScalar, Vector};
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{Gradient, LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};
@@ -74,27 +75,28 @@ where
         args: &U,
         evals: &mut EvalCounts,
     ) -> Result<LineSearchResult<T, B>, E> {
-        let LineSearchStart { x, fx, gradient } = start;
+        let mut line = SearchLine {
+            start,
+            direction,
+            problem,
+            args,
+            evals,
+        };
+        let fx = line.start.fx;
+        let gradient = line.start.gradient;
         let mut alpha = max_step.unwrap_or_else(T::one);
         let directional_derivative = gradient.dot(direction);
+        let recoverable = |error: &E| problem.is_recoverable_trial_error(error);
         let mut rejected = None;
         loop {
-            let trial = x.add_scaled(direction, alpha);
-            evals.record_f();
-            let trial_fx = super::reject_trial(
-                problem.evaluate(&trial, args),
-                |error| problem.is_recoverable_trial_error(error),
-                &mut rejected,
-            )?;
+            let trial = line.point(alpha);
+            let trial_fx = reject_trial(line.value(&trial), recoverable, &mut rejected)?;
             if let Some(trial_fx) =
                 trial_fx.filter(|value| *value <= fx + self.c * alpha * directional_derivative)
             {
-                evals.record_g();
-                if let Some(trial_gradient) = super::reject_trial(
-                    problem.gradient(&trial, args),
-                    |error| problem.is_recoverable_trial_error(error),
-                    &mut rejected,
-                )? {
+                if let Some(trial_gradient) =
+                    reject_trial(line.gradient(&trial), recoverable, &mut rejected)?
+                {
                     return Ok(Ok(LineSearchOutput {
                         alpha,
                         fx: trial_fx,
