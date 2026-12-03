@@ -197,6 +197,12 @@ if a step runs out of calls. Adam commits its trial point and moment updates tog
 trial value succeeds. Conjugate gradient skips the final Hessian after a budget stop. A budget too
 small to evaluate the starting point still returns an error.
 
+Nelder–Mead returns the best vertex of the last completed simplex with
+`StopReason::EvaluationLimit`, including on runs resumed from a checkpoint. It applies a shrink
+after all replacement vertices have been evaluated. A checkpoint saved at a budget stop can
+retry the interrupted step with a fresh budget. Budget exhaustion before the starting simplex
+is ready returns an error.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`
