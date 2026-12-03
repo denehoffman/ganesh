@@ -165,7 +165,8 @@ objective or log density, then pass `&budget.value_only(&problem)` to the solver
 `BoundedFiniteDifferences`, attach the budget with `.with_evaluation_budget(&budget)` so each
 feasible probe is counted. `budget.attempted()` includes calls that returned an error. When a
 required call would exceed the cap, the default behavior is to propagate `GaneshError::EvaluationLimit`.
-If the cap blocks an optional final Hessian, the fit remains available with unavailable uncertainty.
+If the cap blocks an optional final Hessian, the fit remains available with
+`UncertaintyFailure::EvaluationLimit`.
 For custom analytic or fused callbacks, use `budget.evaluate(|| ...)` at the invocation you
 want to count. Each invocation reserves one call, even when it returns several quantities.
 
@@ -175,6 +176,11 @@ the last committed population, and reports evaluations spent on the unfinished g
 If initialization runs out of budget, the best finite point already evaluated is available.
 With no finite point, the error propagates. The fixed-generation `run_steps` API propagates
 budget exhaustion as an error.
+
+L-BFGS-B returns the last accepted point with `StopReason::EvaluationLimit` when a line search
+runs out of calls. This also applies to runs resumed from a checkpoint. When the budget stops
+the line search, L-BFGS-B skips any requested final Hessian. Budget errors during initialization
+propagate if the initial value and gradient could not both be computed.
 
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`

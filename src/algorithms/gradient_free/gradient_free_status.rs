@@ -1,7 +1,7 @@
 use crate::{
     core::{EvalCounts, LinearAlgebra, NalgebraProvider, RealScalar, Vector},
     error::GaneshError,
-    traits::{ProgressStatus, Status, StatusMessage, StatusType, StopReason},
+    traits::{ProgressStatus, Status, StatusMessage, StopReason},
 };
 use std::ops::ControlFlow;
 
@@ -53,11 +53,7 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
-        if matches!(
-            self.message.status_type,
-            StatusType::Success | StatusType::Failed
-        ) || self.message.stop_reason() == Some(StopReason::EvaluationLimit)
-        {
+        if self.message.stops_minimization() {
             return ControlFlow::Break(());
         }
         if !self.fx.is_finite() {
@@ -86,12 +82,6 @@ where
         self.message.fail_with_message(error.to_string());
         self.message
             .set_stop_reason(StopReason::InvalidInitialization);
-    }
-
-    pub(crate) fn stop_at_evaluation_limit(&mut self, limit: usize) {
-        self.message
-            .custom(format!("Evaluation budget exhausted ({limit} calls)"));
-        self.message.set_stop_reason(StopReason::EvaluationLimit);
     }
 
     /// Update the best position.

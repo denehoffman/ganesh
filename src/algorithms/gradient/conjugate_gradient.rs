@@ -365,10 +365,13 @@ where
         args: &U,
         config: &Self::Config,
     ) -> Result<(), E> {
-        status.estimate_uncertainty(|| {
-            let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-            problem.hessian(&transformed.to_external(&self.x), args)
-        });
+        status.estimate_uncertainty(
+            || {
+                let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+                problem.hessian(&transformed.to_external(&self.x), args)
+            },
+            |error| problem.exhausted_evaluation_limit(error),
+        );
         Ok(())
     }
 
