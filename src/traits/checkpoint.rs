@@ -33,8 +33,8 @@ pub trait CheckpointableAlgorithm<P, S: Status, U = (), E = Infallible>:
     /// Continue processing from a prior checkpoint.
     ///
     /// This resumes from the saved `next_step` boundary recorded in the checkpoint rather than
-    /// rerunning initialization. The status invariant and terminator start checks run at
-    /// that boundary before another step can execute.
+    /// rerunning initialization. Status invariants, solver termination, and callback start checks
+    /// run at that boundary before another step can execute.
     /// Use the same objective and coordinate mapping because saved values are reused.
     ///
     /// # Errors

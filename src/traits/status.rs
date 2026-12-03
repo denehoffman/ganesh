@@ -71,6 +71,8 @@ pub enum StopReason {
     SliceShrinkLimit,
     /// A required evaluation would have exceeded the evaluation budget.
     EvaluationLimit,
+    /// The global search queue was exhausted before reaching its proof tolerance.
+    SearchExhausted,
 }
 
 impl StopReason {
@@ -89,6 +91,7 @@ impl StopReason {
             Self::TemperatureLimit => "temperature_limit",
             Self::SliceShrinkLimit => "slice_shrink_limit",
             Self::EvaluationLimit => "evaluation_limit",
+            Self::SearchExhausted => "search_exhausted",
         }
     }
 }
@@ -232,7 +235,7 @@ impl StatusMessage {
 
     /// Returns the total completed steps recorded for this run, including steps from a checkpoint.
     ///
-    /// A step is complete once the driver reaches the post-step callbacks. Initialization,
+    /// A step is complete once the driver reaches its post-step termination checks. Initialization,
     /// postprocessing, and a step that stops during the status check are excluded.
     /// Returns `None` when the count is unavailable, such as in older serialized summaries.
     pub const fn completed_steps(&self) -> Option<usize> {

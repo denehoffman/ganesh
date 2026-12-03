@@ -2,7 +2,7 @@ use crate::{
     core::Callbacks,
     traits::{Status, StopReason},
 };
-use std::convert::Infallible;
+use std::{convert::Infallible, ops::ControlFlow};
 
 /// A trait representing an [`Algorithm`] which can be used to solve a problem `P`.
 ///
@@ -43,6 +43,13 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
         args: &U,
         config: &Self::Config,
     ) -> Result<(), E>;
+
+    /// Check for a solver-driven stop at a valid run boundary before external callbacks.
+    /// Set the status message before breaking. A successful step counts even if this check
+    /// stops the run.
+    fn check_termination(&self, _status: &mut S, _config: &Self::Config) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
 
     /// Runs any steps needed by the [`Algorithm`] after termination or convergence. This will run
     /// regardless of whether the [`Algorithm`] converged. Implementations may record failures
@@ -86,7 +93,7 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     ///
     /// This method runs [`Algorithm::initialize`] and checks status invariants and the
     /// [`Terminator::check_on_start`](crate::traits::Terminator::check_on_start) hooks before
-    /// the first step. After each step it checks invariants and runs the step callbacks.
+    /// the first step. At each valid boundary, it checks solver termination before callbacks.
     /// After termination it runs [`Algorithm::postprocessing`] and [`Algorithm::summarize`].
     ///
     /// # Errors
@@ -191,7 +198,9 @@ where
         (StopReason::InvalidState, current_step)
     } else {
         status.set_message().clear_run_stop();
-        if callbacks.check_on_start(current_step, status).is_break() {
+        if algorithm.check_termination(status, config).is_break()
+            || callbacks.check_on_start(current_step, status).is_break()
+        {
             (StopReason::Callback, current_step)
         } else {
             loop {
@@ -200,9 +209,17 @@ where
                     break (StopReason::InvalidState, current_step);
                 }
                 let next_step = current_step.saturating_add(1);
-                if callbacks
-                    .check_for_termination(current_step, algorithm, problem, status, args, config)
-                    .is_break()
+                if algorithm.check_termination(status, config).is_break()
+                    || callbacks
+                        .check_for_termination(
+                            current_step,
+                            algorithm,
+                            problem,
+                            status,
+                            args,
+                            config,
+                        )
+                        .is_break()
                 {
                     break (StopReason::Callback, next_step);
                 }
