@@ -21,6 +21,10 @@ pub use numeric_problem::{
     ScalarLogDensity as LogDensity, ValueGradientHessian,
 };
 
+/// Closure adapters for numerical objective traits.
+pub mod objective;
+pub use objective::{Objective, ValueGradientObjective};
+
 /// Bound-aware numerical derivatives for value-only objectives.
 pub mod finite_differences;
 pub use finite_differences::BoundedFiniteDifferences;
