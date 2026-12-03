@@ -187,6 +187,11 @@ runs out of calls. This also applies to runs resumed from a checkpoint. When the
 the line search, L-BFGS-B skips any requested final Hessian. Budget errors during initialization
 propagate if the initial value and gradient could not both be computed.
 
+Trust-region `process` also returns the last accepted fit when a trial exhausts the budget.
+It applies a trial's radius change when the step completes, after any required gradient and
+Hessian evaluations. Exhaustion while preparing the starting model or during a fixed-step
+`run_steps` call returns an error.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`

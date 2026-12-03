@@ -34,7 +34,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Enforce hard limits on value, log-density, and finite-difference calls (§3.2, `d54cb70`).
 - [x] Return the last usable differential evolution fit on evaluation-budget stops (§3.2, `3212761`).
 - [x] Preserve the last accepted L-BFGS-B fit when a line search hits its evaluation budget (§3.2, `6baa967`).
-- [x] Preserve analytic and fused callbacks under an evaluation budget (§3.2).
+- [x] Preserve analytic and fused callbacks under an evaluation budget (§3.2, `f70fca5`).
+- [x] Preserve the last accepted trust-region fit when a trial exceeds the evaluation budget (§3.2).
 - [ ] Extend partial results to other solvers (§3.2).
 - [ ] Add rank and identifiability to uncertainty reporting and exercise a downstream laddu migration (§3.3, §9.4).
 - [ ] Share common minimization summary construction and line-search probe handling (§3.6–7).

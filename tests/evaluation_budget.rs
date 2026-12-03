@@ -188,6 +188,82 @@ fn transformed_trust_region_preserves_fused_callbacks_and_quantity_counts() {
 }
 
 #[test]
+fn trust_region_returns_the_accepted_fit_when_trial_derivatives_exceed_the_budget() {
+    let budget = EvaluationBudget::new(4);
+    let problem = AnalyticQuadratic::default();
+    let fit = TrustRegion::<f64>::default()
+        .process(
+            &budget.with_derivatives(&problem),
+            &(),
+            [2.0],
+            TrustRegionConfig::default()
+                .with_initial_radius(0.5)
+                .unwrap(),
+            Callbacks::empty().with_terminator(MaxSteps(2)),
+        )
+        .unwrap();
+
+    assert_eq!(fit.x.get(0), 1.5);
+    assert_eq!(fit.fx, 2.25);
+    assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+    assert_eq!(fit.message.completed_steps(), Some(1));
+    assert_eq!(fit.evals, EvalCounts::new(3, 2, 2));
+    assert!(matches!(
+        fit.uncertainty,
+        Uncertainty::Unavailable {
+            reason: UncertaintyFailure::EvaluationLimit
+        }
+    ));
+    assert_eq!(budget.attempted(), 4);
+    assert_eq!(
+        *problem.calls.borrow(),
+        [
+            "value, gradient and hessian",
+            "value",
+            "gradient and hessian",
+            "value"
+        ]
+    );
+}
+
+#[test]
+fn trust_region_propagates_budget_errors_without_a_model_or_in_a_fixed_step_run() {
+    let problem = AnalyticQuadratic::default();
+    let starting_budget = EvaluationBudget::new(0);
+    let result = TrustRegion::<f64>::default().process(
+        &starting_budget.with_derivatives(&problem),
+        &(),
+        [2.0],
+        TrustRegionConfig::default(),
+        Callbacks::empty().with_terminator(MaxSteps(1)),
+    );
+    assert!(matches!(
+        result,
+        Err(GaneshError::EvaluationLimit { limit: 0 })
+    ));
+
+    let trial_budget = EvaluationBudget::new(2);
+    let result = TrustRegion::<f64>::default().run_steps(
+        &trial_budget.with_derivatives(&problem),
+        &(),
+        [2.0].into(),
+        TrustRegionConfig::default(),
+        1,
+    );
+    assert!(matches!(
+        result,
+        Err(GaneshError::Evaluation(GaneshError::EvaluationLimit {
+            limit: 2
+        }))
+    ));
+    assert_eq!(trial_budget.attempted(), 2);
+    assert_eq!(
+        *problem.calls.borrow(),
+        ["value, gradient and hessian", "value"]
+    );
+}
+
+#[test]
 fn lbfgsb_keeps_its_initial_fit_with_a_budget_on_analytic_callbacks() {
     let budget = EvaluationBudget::new(2);
     let problem = AnalyticQuadratic::default();
