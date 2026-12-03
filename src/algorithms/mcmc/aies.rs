@@ -188,6 +188,27 @@ where
             }
         }
     }
+
+    pub(super) fn evaluate_proposal<U, E>(
+        &mut self,
+        problem: &impl LogDensity<T, B, U, E>,
+        point: &Vector<T, B>,
+        args: &U,
+    ) -> Result<Option<T>, E> {
+        match problem.log_density(point, args) {
+            Ok(density) => {
+                self.evals.record_f();
+                Ok(Some(density))
+            }
+            Err(error) => {
+                let Some(limit) = problem.exhausted_log_density_limit(&error) else {
+                    return Err(error);
+                };
+                self.message.stop_at_evaluation_limit(limit);
+                Ok(None)
+            }
+        }
+    }
 }
 
 /// Proposal move used by linear-algebra-generic AIES.
@@ -250,7 +271,9 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
-        if matches!(self.message.status_type, StatusType::Failed) {
+        if matches!(self.message.status_type, StatusType::Failed)
+            || self.message.stop_reason() == Some(StopReason::EvaluationLimit)
+        {
             return ControlFlow::Break(());
         }
         if self.log_density.iter().any(|value| value.is_nan()) {
@@ -444,16 +467,16 @@ where
         }
     }
 
-    fn stretch(&mut self, scale: T) -> T {
-        let root = T::one() + (scale - T::one()) * T::random_unit(&mut self.rng);
+    fn stretch(scale: T, rng: &mut Rng) -> T {
+        let root = T::one() + (scale - T::one()) * T::random_unit(rng);
         root * root / scale
     }
 
-    fn choose_move(&mut self, moves: &[(AIESMove<T>, T)]) -> AIESMove<T> {
+    fn choose_move(moves: &[(AIESMove<T>, T)], rng: &mut Rng) -> AIESMove<T> {
         let total = moves
             .iter()
             .fold(T::zero(), |sum, (_, weight)| sum + *weight);
-        let mut draw = T::random_unit(&mut self.rng) * total;
+        let mut draw = T::random_unit(rng) * total;
         for (proposal, weight) in moves {
             if draw < *weight {
                 return *proposal;
@@ -526,19 +549,22 @@ where
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         let dimension = status.walkers[0].len();
+        let mut rng = self.rng.clone();
         let selected_move = if config.moves.is_empty() {
             AIESMove::Stretch {
                 scale: config.stretch_scale,
             }
         } else {
-            self.choose_move(&config.moves)
+            Self::choose_move(&config.moves, &mut rng)
         };
         let (minimum_complement, message) = match selected_move {
             AIESMove::Stretch { .. } => (1, "Stretch Move"),
             AIESMove::Walk => (2, "Walk Move"),
         };
+        // Keep the old positions of accepted moves so an interrupted sweep can roll back.
+        let mut previous = Vec::with_capacity(status.walkers.len());
         for (active, complement) in
-            ensemble_groups(status.walkers.len(), minimum_complement, &mut self.rng)
+            ensemble_groups(status.walkers.len(), minimum_complement, &mut rng)
         {
             let deviations: Vec<_> = if matches!(selected_move, AIESMove::Walk) {
                 centered_walkers(&status.walkers, &complement)
@@ -549,9 +575,8 @@ where
                 let walker = &status.walkers[walker_index];
                 let (proposal, jacobian) = match selected_move {
                     AIESMove::Stretch { scale } => {
-                        let partner =
-                            &status.walkers[complement[self.rng.usize(0..complement.len())]];
-                        let z = self.stretch(scale);
+                        let partner = &status.walkers[complement[rng.usize(0..complement.len())]];
+                        let z = Self::stretch(scale, &mut rng);
                         (
                             partner.add_scaled(&walker.sub(partner), z),
                             T::literal(dimension.saturating_sub(1) as f64) * z.ln(),
@@ -562,28 +587,37 @@ where
                             deviations
                                 .iter()
                                 .fold(Vector::zeros(dimension), |sum, deviation| {
-                                    sum.add_scaled(deviation, sample_standard_normal(&mut self.rng))
+                                    sum.add_scaled(deviation, sample_standard_normal(&mut rng))
                                 });
                         (walker.add(&displacement), T::zero())
                     }
                 };
-                let proposal_log_density = transformed.log_density(&proposal, args)?;
-                status.evals.record_f();
+                let result = status.evaluate_proposal(&transformed, &proposal, args);
+                let Ok(Some(proposal_log_density)) = result else {
+                    for (index, walker, density) in previous {
+                        status.walkers[index] = walker;
+                        status.log_density[index] = density;
+                    }
+                    return result.map(|_| ());
+                };
                 let log_acceptance =
                     jacobian + proposal_log_density - status.log_density[walker_index];
                 let log_uniform = {
-                    let mut uniform = T::random_unit(&mut self.rng);
+                    let mut uniform = T::random_unit(&mut rng);
                     while uniform <= T::zero() {
-                        uniform = T::random_unit(&mut self.rng);
+                        uniform = T::random_unit(&mut rng);
                     }
                     uniform.ln()
                 };
                 if log_uniform < log_acceptance {
-                    status.walkers[walker_index] = proposal;
+                    let walker = std::mem::replace(&mut status.walkers[walker_index], proposal);
+                    let density = status.log_density[walker_index];
                     status.log_density[walker_index] = proposal_log_density;
+                    previous.push((walker_index, walker, density));
                 }
             }
         }
+        self.rng = rng;
         status.message.step_with_message(message);
         status.chain_steps += 1;
         let external = status
@@ -630,6 +664,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::EvaluationBudget;
     use std::convert::Infallible;
 
     struct StandardNormal;
@@ -642,6 +677,46 @@ mod tests {
         fn log_density(&self, x: &Vector<T, B>, _: &()) -> Result<T, Infallible> {
             Ok(-T::literal(0.5) * x.dot(x))
         }
+    }
+
+    struct Flat;
+
+    impl LogDensity for Flat {
+        fn log_density(&self, _: &Vector, _: &()) -> Result<f64, Infallible> {
+            Ok(0.0)
+        }
+    }
+
+    #[test]
+    fn budget_stop_rolls_back_an_accepted_move_and_rng() {
+        let init = AIESInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
+        let config = AIESConfig::default();
+        let mut sampler = AIES::<f64>::new(Some(42));
+        let mut status = EnsembleStatus::default();
+        // The first proposal is accepted on the flat one-dimensional target.
+        let budget = EvaluationBudget::new(4);
+        let problem = budget.value_only(&Flat);
+        sampler
+            .initialize(&problem, &mut status, &(), &init, &config)
+            .unwrap();
+        let initial = status.clone();
+        let initial_rng = sampler.rng.clone();
+
+        sampler
+            .step(0, &problem, &mut status, &(), &config)
+            .unwrap();
+
+        assert_eq!(
+            status.message.stop_reason(),
+            Some(StopReason::EvaluationLimit)
+        );
+        assert_eq!(status.evals.f(), 4);
+        assert_eq!(budget.attempted(), 4);
+        assert_eq!(status.walkers, initial.walkers);
+        assert_eq!(status.log_density, initial.log_density);
+        assert_eq!(status.chain, initial.chain);
+        assert_eq!(status.chain_steps, 0);
+        assert_eq!(sampler.rng, initial_rng);
     }
 
     #[test]

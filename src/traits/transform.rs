@@ -1204,6 +1204,10 @@ where
             .try_log_density(internal, args)?
             .unwrap_or_else(|| T::literal(f64::NAN)))
     }
+
+    fn exhausted_log_density_limit(&self, error: &E) -> Option<usize> {
+        self.problem.exhausted_log_density_limit(error)
+    }
 }
 
 #[cfg(test)]
