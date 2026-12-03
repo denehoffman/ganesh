@@ -1,6 +1,6 @@
 //! Scalar- and linear-algebra-generic particle swarm optimization.
 
-use crate::algorithms::gradient_free::GradientFreeStatus;
+use crate::algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit};
 use crate::core::{
     Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RandomScalar, Vector,
 };
@@ -274,6 +274,16 @@ where
 }
 
 /// Scalar- and linear-algebra-generic particle swarm optimizer.
+///
+/// When an [evaluation budget](crate::core::EvaluationBudget) interrupts a sweep, the run
+/// returns the best fit from the last completed sweep with
+/// [`crate::traits::StopReason::EvaluationLimit`]. The calls made during the interrupted sweep
+/// still count, although the swarm and random number generator keep their state from the last
+/// completed sweep.
+///
+/// The swarm uses finite objective scores for personal and global bests, so if the budget
+/// runs out during initialization, the result includes the best finite particle evaluated
+/// so far. If the swarm has yet to find a finite score, the run returns the budget error.
 #[derive(Clone, Debug)]
 pub struct PSO<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,
@@ -304,9 +314,9 @@ where
         &self.swarm
     }
 
-    fn social_best(&self, particle_index: usize, topology: SwarmTopology) -> Vector<T, B> {
+    fn social_best(&self, particle_index: usize, topology: SwarmTopology) -> &Vector<T, B> {
         match topology {
-            SwarmTopology::Global => self.global_best_x.clone(),
+            SwarmTopology::Global => &self.global_best_x,
             SwarmTopology::Ring { radius } => {
                 let count = self.swarm.len();
                 let mut best_index = particle_index;
@@ -320,7 +330,7 @@ where
                         }
                     }
                 }
-                self.swarm[best_index].best_x.clone()
+                &self.swarm[best_index].best_x
             }
         }
     }
@@ -376,6 +386,7 @@ where
         };
         self.swarm.clear();
         self.global_best_fx = T::infinity();
+        let mut exhausted_limit = None;
         for particle_index in 0..count {
             let x = match &config.position_initializer {
                 SwarmPositionInitializer::Centered if particle_index == 0 => center.clone(),
@@ -400,7 +411,20 @@ where
                     transformed.to_internal(&external)
                 }
             };
-            let fx = transformed.evaluate(&x, args)?;
+            let fx = match transformed.evaluate(&x, args) {
+                Ok(fx) if fx.is_finite() => fx,
+                Ok(_) => T::infinity(),
+                Err(error) => {
+                    let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
+                        return Err(error);
+                    };
+                    if !self.global_best_fx.is_finite() {
+                        return Err(error);
+                    }
+                    exhausted_limit = Some(limit);
+                    break;
+                }
+            };
             status.evals.record_f();
             if fx < self.global_best_fx {
                 self.global_best_fx = fx;
@@ -423,10 +447,18 @@ where
                 x,
             });
         }
+        if !self.global_best_fx.is_finite() {
+            self.global_best_x = center;
+            status.initialize(init.clone(), self.global_best_fx);
+            return Ok(());
+        }
         status.initialize(
             transformed.to_external(&self.global_best_x),
             self.global_best_fx,
         );
+        if let Some(limit) = exhausted_limit {
+            status.message.stop_at_evaluation_limit(limit);
+        }
         Ok(())
     }
 
@@ -439,36 +471,44 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let social_bests: Vec<Vector<T, B>> = (0..self.swarm.len())
-            .map(|index| self.social_best(index, config.topology))
-            .collect();
-        #[allow(clippy::needless_range_loop)]
-        for particle_index in 0..self.swarm.len() {
-            let social_best = &social_bests[particle_index];
-            let random_scale = match config.update_method {
-                SwarmUpdateMethod::Synchronous => T::one(),
-                SwarmUpdateMethod::Asynchronous => T::literal(0.1),
-            };
-            let particle = &mut self.swarm[particle_index];
+        let random_scale = match config.update_method {
+            SwarmUpdateMethod::Synchronous => T::one(),
+            SwarmUpdateMethod::Asynchronous => T::literal(0.1),
+        };
+        let mut rng = self.rng.clone();
+        let mut moves = Vec::with_capacity(self.swarm.len());
+        for (index, particle) in self.swarm.iter().enumerate() {
+            let social_best = self.social_best(index, config.topology);
             let velocity = Vector::from_vec(
                 (0..particle.x.len())
                     .map(|index| {
                         config.inertia * particle.velocity.get(index)
                             + config.cognitive
-                                * T::random_unit(&mut self.rng)
+                                * T::random_unit(&mut rng)
                                 * random_scale
                                 * (particle.best_x.get(index) - particle.x.get(index))
                             + config.social
-                                * T::random_unit(&mut self.rng)
+                                * T::random_unit(&mut rng)
                                 * random_scale
                                 * (social_best.get(index) - particle.x.get(index))
                     })
                     .collect(),
             );
-            particle.x = particle.x.add(&velocity);
-            particle.velocity = velocity;
-            let fx = transformed.evaluate(&particle.x, args)?;
+            let x = particle.x.add(&velocity);
+            let fx = match transformed.evaluate(&x, args) {
+                Ok(fx) => fx,
+                Err(error) => return stop_on_evaluation_limit(status, problem, error),
+            };
             status.evals.record_f();
+            moves.push((x, velocity, fx));
+        }
+        self.rng = rng;
+        for (particle, (x, velocity, fx)) in self.swarm.iter_mut().zip(moves) {
+            particle.x = x;
+            particle.velocity = velocity;
+            if !fx.is_finite() {
+                continue;
+            }
             if fx < particle.best_fx {
                 particle.best_fx = fx;
                 particle.best_x = particle.x.clone();
@@ -524,9 +564,134 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::MaxSteps;
+    use crate::core::{EvalCounts, EvaluationBudget, MaxSteps};
     use crate::test_functions::Rosenbrock;
-    use crate::traits::Bounds;
+    use crate::traits::{Bounds, StopReason};
+    use std::{cell::Cell, convert::Infallible};
+
+    #[derive(Default)]
+    struct FiniteOnThirdCall(Cell<usize>);
+
+    impl CostFunction for FiniteOnThirdCall {
+        fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
+            let call = self.0.get() + 1;
+            self.0.set(call);
+            Ok(match call {
+                2 => f64::NAN,
+                3 => x.dot(x),
+                _ => f64::NEG_INFINITY,
+            })
+        }
+    }
+
+    #[test]
+    fn interrupted_sweep_preserves_the_fit_particles_and_rng() {
+        let problem = Rosenbrock { n: 2 };
+        let config = || PSOConfig {
+            particles: 4,
+            topology: SwarmTopology::Ring { radius: 1 },
+            update_method: SwarmUpdateMethod::Asynchronous,
+            velocity_initializer: SwarmVelocityInitializer::Uniform { scale: 0.2 },
+            ..PSOConfig::default()
+        };
+        let mut reference = PSO::<f64>::new(Some(3));
+        let accepted = reference
+            .process(
+                &problem,
+                &(),
+                [-1.2, 1.0],
+                config(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+
+        let budget = EvaluationBudget::new(10);
+        let mut solver = PSO::<f64>::new(Some(3));
+        let fit = solver
+            .process(
+                &budget.value_only(&problem),
+                &(),
+                [-1.2, 1.0],
+                config(),
+                Callbacks::empty().with_terminator(MaxSteps(2)),
+            )
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(1));
+        assert_eq!(fit.evals, EvalCounts::new(10, 0, 0));
+        assert_eq!(budget.attempted(), 10);
+        assert_eq!(fit.x, accepted.x);
+        assert_eq!(fit.fx, accepted.fx);
+        assert_eq!(solver.rng, reference.rng);
+        assert_eq!(solver.global_best_x, reference.global_best_x);
+        assert_eq!(solver.global_best_fx, reference.global_best_fx);
+        for (particle, committed) in solver.particles().iter().zip(reference.particles()) {
+            assert_eq!(particle.x, committed.x);
+            assert_eq!(particle.velocity, committed.velocity);
+            assert_eq!(particle.best_x, committed.best_x);
+            assert_eq!(particle.best_fx, committed.best_fx);
+        }
+    }
+
+    #[test]
+    fn interrupted_initialization_requires_a_finite_particle_to_return_a_fit() {
+        let config = || PSOConfig::default().with_particles(4).unwrap();
+        let budget = EvaluationBudget::new(2);
+        let result = PSO::<f64>::new(Some(3)).process(
+            &budget.value_only(&FiniteOnThirdCall::default()),
+            &(),
+            [2.0, 4.0],
+            config(),
+            Callbacks::empty().with_terminator(MaxSteps(1)),
+        );
+        assert!(matches!(
+            result,
+            Err(GaneshError::EvaluationLimit { limit: 2 })
+        ));
+        assert_eq!(budget.attempted(), 2);
+
+        let budget = EvaluationBudget::new(3);
+        let mut solver = PSO::<f64>::new(Some(3));
+        let fit = solver
+            .process(
+                &budget.value_only(&FiniteOnThirdCall::default()),
+                &(),
+                [2.0, 4.0],
+                config(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(0));
+        assert_eq!(fit.evals, EvalCounts::new(3, 0, 0));
+        assert_eq!(budget.attempted(), 3);
+        assert_eq!(fit.x, solver.particles()[2].x);
+        assert_eq!(fit.fx, fit.x.dot(&fit.x));
+    }
+
+    #[test]
+    fn nonfinite_trial_scores_do_not_replace_a_finite_best() {
+        let config = PSOConfig::default().with_particles(4).unwrap();
+        let mut solver = PSO::<f64>::new(Some(3));
+        let fit = solver
+            .process(
+                &FiniteOnThirdCall::default(),
+                &(),
+                [2.0, 4.0],
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::StepLimit));
+        assert_eq!(fit.message.completed_steps(), Some(1));
+        assert_eq!(fit.evals, EvalCounts::new(8, 0, 0));
+        assert!(fit.fx.is_finite());
+        assert_eq!(fit.x, solver.particles()[2].best_x);
+        assert_eq!(fit.fx, fit.x.dot(&fit.x));
+    }
 
     #[test]
     fn pso_runs_f32_with_provider_bounds() {
