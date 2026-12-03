@@ -1,5 +1,6 @@
 //! Scalar- and linear-algebra-generic More–Thuente-style strong-Wolfe line search.
 
+use super::{reject_trial, SearchLine};
 use crate::core::{EvalCounts, LinearAlgebra, NalgebraProvider, RealScalar, Vector};
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{Gradient, LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};
@@ -98,62 +99,26 @@ where
         Ok(self)
     }
 
-    fn evaluate_f<P, U, E>(
-        problem: &P,
-        x: &Vector<T, B>,
-        args: &U,
-        evals: &mut EvalCounts,
-    ) -> Result<T, E>
-    where
-        P: Gradient<T, B, U, E> + ?Sized,
-    {
-        evals.record_f();
-        problem.evaluate(x, args)
-    }
-
-    fn evaluate_g<P, U, E>(
-        problem: &P,
-        x: &Vector<T, B>,
-        args: &U,
-        evals: &mut EvalCounts,
-    ) -> Result<Vector<T, B>, E>
-    where
-        P: Gradient<T, B, U, E> + ?Sized,
-    {
-        evals.record_g();
-        problem.gradient(x, args)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn zoom<P, U, E>(
         &self,
-        problem: &P,
-        x0: &Vector<T, B>,
-        args: &U,
-        f0: T,
-        g0: &Vector<T, B>,
-        direction: &Vector<T, B>,
+        line: &mut SearchLine<'_, T, B, P, U>,
         mut alpha_low: T,
         mut alpha_high: T,
         mut f_low: T,
         mut rejected: Option<E>,
-        evals: &mut EvalCounts,
     ) -> Result<LineSearchResult<T, B>, E>
     where
         P: Gradient<T, B, U, E> + ?Sized,
     {
-        let dphi0 = g0.dot(direction);
+        let f0 = line.start.fx;
+        let dphi0 = line.start.gradient.dot(line.direction);
+        let problem = line.problem;
         for iteration in 0..=self.max_zoom {
             let alpha = alpha_low + (alpha_high - alpha_low) / T::literal(2.0);
             let exhausted = iteration == self.max_zoom || alpha == alpha_low || alpha == alpha_high;
-            let x = x0.add_scaled(direction, alpha);
+            let x = line.point(alpha);
             let recoverable = |error: &E| !exhausted && problem.is_recoverable_trial_error(error);
-            let Some(fx) = super::reject_trial(
-                Self::evaluate_f(problem, &x, args, evals),
-                recoverable,
-                &mut rejected,
-            )?
-            else {
+            let Some(fx) = reject_trial(line.value(&x), recoverable, &mut rejected)? else {
                 alpha_high = alpha;
                 continue;
             };
@@ -162,16 +127,13 @@ where
                     alpha_high = alpha;
                     None
                 } else {
-                    let Some(gradient) = super::reject_trial(
-                        Self::evaluate_g(problem, &x, args, evals),
-                        recoverable,
-                        &mut rejected,
-                    )?
+                    let Some(gradient) =
+                        reject_trial(line.gradient(&x), recoverable, &mut rejected)?
                     else {
                         alpha_high = alpha;
                         continue;
                     };
-                    let dphi = gradient.dot(direction);
+                    let dphi = gradient.dot(line.direction);
                     if dphi.abs() <= -self.c2 * dphi0 {
                         return Ok(Ok(LineSearchOutput {
                             alpha,
@@ -192,7 +154,7 @@ where
                 }
                 let gradient = match gradient {
                     Some(gradient) => gradient,
-                    None => Self::evaluate_g(problem, &x, args, evals)?,
+                    None => line.gradient(&x)?,
                 };
                 let output = LineSearchOutput {
                     alpha,
@@ -221,11 +183,15 @@ where
         args: &U,
         evals: &mut EvalCounts,
     ) -> Result<LineSearchResult<T, B>, E> {
-        let LineSearchStart {
-            x: x0,
-            fx: f0,
-            gradient: g0,
-        } = start;
+        let mut line = SearchLine {
+            start,
+            direction,
+            problem,
+            args,
+            evals,
+        };
+        let f0 = line.start.fx;
+        let g0 = line.start.gradient;
         let alpha_max = max_step.unwrap_or_else(T::infinity);
         let mut previous_alpha = T::zero();
         let mut alpha = if alpha_max < T::one() {
@@ -243,46 +209,25 @@ where
                 gradient: g0.clone(),
             }));
         }
+        let recoverable = |error: &E| problem.is_recoverable_trial_error(error);
         for iteration in 0..=self.max_iterations {
-            let x = x0.add_scaled(direction, alpha);
-            let zoom = |rejected, evals: &mut EvalCounts| {
-                self.zoom(
-                    problem,
-                    x0,
-                    args,
-                    f0,
-                    g0,
-                    direction,
-                    previous_alpha,
-                    alpha,
-                    previous_fx,
-                    rejected,
-                    evals,
-                )
+            let x = line.point(alpha);
+            let zoom = |line: &mut SearchLine<'_, T, B, P, U>, rejected| {
+                self.zoom(line, previous_alpha, alpha, previous_fx, rejected)
             };
-            let recoverable = |error: &E| problem.is_recoverable_trial_error(error);
             let mut rejected = None;
-            let Some(fx) = super::reject_trial(
-                Self::evaluate_f(problem, &x, args, evals),
-                recoverable,
-                &mut rejected,
-            )?
-            else {
-                return zoom(rejected, evals);
+            let Some(fx) = reject_trial(line.value(&x), recoverable, &mut rejected)? else {
+                return zoom(&mut line, rejected);
             };
             if !fx.is_finite()
                 || fx > dphi0.mul_add(self.c1 * alpha, f0)
                 || (iteration > 0 && fx >= previous_fx)
             {
-                return zoom(None, evals);
+                return zoom(&mut line, None);
             }
-            let Some(gradient) = super::reject_trial(
-                Self::evaluate_g(problem, &x, args, evals),
-                recoverable,
-                &mut rejected,
-            )?
+            let Some(gradient) = reject_trial(line.gradient(&x), recoverable, &mut rejected)?
             else {
-                return zoom(rejected, evals);
+                return zoom(&mut line, rejected);
             };
             let dphi = gradient.dot(direction);
             if dphi.abs() <= self.c2 * dphi0.abs()
@@ -295,19 +240,7 @@ where
                 }));
             }
             if dphi >= T::zero() {
-                return self.zoom(
-                    problem,
-                    x0,
-                    args,
-                    f0,
-                    g0,
-                    direction,
-                    alpha,
-                    previous_alpha,
-                    fx,
-                    None,
-                    evals,
-                );
+                return self.zoom(&mut line, alpha, previous_alpha, fx, None);
             }
             let expanded = alpha * T::literal(4.0);
             let next_alpha = if expanded < alpha_max {

@@ -43,8 +43,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Preserve completed AIES and ESS draws on evaluation-budget stops (§3.2, `7576472`).
 - [x] Report numerical Hessian rank and unresolved directions in Rust, JSON, and Python, and exercise the laddu-fit adapter in a temporary checkout (§3.3, §9.4, `924f9f1`).
 - [ ] Apply the uncertainty migration in laddu and validate its Python integration (§3.3, §9.4).
-- [x] Share minimization summary construction (§3.6).
-- [ ] Share line-search probe handling (§3.7).
+- [x] Share minimization summary construction (§3.6, `f978063`).
+- [x] Share line-search probe handling (§3.7).
 - [ ] Simplify observer snapshots, parameter validation, and closure-based objectives (§3.5, §3.9–10).
 - [ ] Add a checked rectangular affine parameter map and reuse point-local transform derivatives (§9.2–3).
 
@@ -195,6 +195,8 @@ Numerical refactors should have three baselines. Measure a cheap objective where
 | 15 | **A rectangular transform chain computes the wrong component Hessian** | 5 | 2 | **Reproduced.** Composing `u ↦ (u, u²)` with a scale of three on the second output returns Hessian zero for `3u²`. Differentiating the Jacobian gives six. The chain loops over the internal input dimension when it needs the intermediate dimension. Add rectangular expansion and reduction cases, specify dimension contracts, and audit intermediate-coordinate access and bounds layout. [Chain rule implementation](../src/traits/transform.rs#L158-L182) |
 | 16 | **The transformed objective wrapper bypasses fused second-order callbacks** | 5 | 2 | **Reproduced.** A direct fused value/gradient/Hessian call invoked one user callback. Through `TransformedProblem` with the identity path, it made four separate invocations and zero fused calls. The wrapper inherits the default combined methods, and its separate Hessian call requests gradient/Hessian again. Forward both combined methods explicitly, preserve the chain rule and counters, and verify transformed and identity paths through trust region. [Wrapper implementation](../src/traits/transform.rs#L790-L828) · [Default combined methods](../src/traits/numeric_problem.rs#L95-L126) |
 | 17 | **The asynchronous particle swarm uses a fixed social-best snapshot** | 3 | 3 | **Source finding.** Both modes compute each social target from the swarm at the start of the sweep. The asynchronous mode scales random attraction by `0.1`. Decide how to expose true incremental social updates while preserving the existing seeded behavior for callers who rely on it. [Particle swarm step](../src/algorithms/particles/pso.rs#L455) |
+| 18 | **Hager–Zhang can pair a returned step with another point's value and gradient** | 4 | 2 | **Reproduced.** At iteration exhaustion on a quadratic, the best-effort result used the updated bracket's lower step and the previous lower step's evaluations. The step, value, and gradient need to come from the same evaluated point. [Iteration limit](../src/algorithms/line_search/hager_zhang.rs#L286-L292) |
+| 19 | **Backtracking can loop on nonfinite step caps** | 4 | 1 | **Source finding.** A `NaN` or infinite cap stays nonfinite under contraction. When the callback returns a nonfinite value successfully, neither the minimum-step check nor the rejected-error check ends the loop. Validate the cap before trying the first step. [Step initialization and stopping](../src/algorithms/line_search/backtracking_line_search.rs#L86-L109) |
 
 ## 9. SDME-driven opportunities for ganesh
 

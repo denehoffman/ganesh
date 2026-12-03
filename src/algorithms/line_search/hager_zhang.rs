@@ -1,5 +1,6 @@
 //! Scalar- and linear-algebra-generic Hager–Zhang line search.
 
+use super::{ProbeError, SearchLine};
 use crate::core::{EvalCounts, LinearAlgebra, NalgebraProvider, RealScalar, Vector};
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{Gradient, LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};
@@ -35,11 +36,6 @@ where
             _provider: PhantomData,
         }
     }
-}
-
-struct ProbeError<T, E> {
-    alpha: T,
-    source: E,
 }
 
 impl<T, B> HagerZhangLineSearch<T, B>
@@ -144,80 +140,17 @@ where
         self
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_f<P, U, E>(
-        problem: &P,
-        x0: &Vector<T, B>,
-        direction: &Vector<T, B>,
-        alpha: T,
-        args: &U,
-        evals: &mut EvalCounts,
-    ) -> Result<T, ProbeError<T, E>>
-    where
-        P: Gradient<T, B, U, E> + ?Sized,
-    {
-        let x = x0.add_scaled(direction, alpha);
-        evals.record_f();
-        problem
-            .evaluate(&x, args)
-            .map_err(|source| ProbeError { alpha, source })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_g<P, U, E>(
-        problem: &P,
-        x0: &Vector<T, B>,
-        direction: &Vector<T, B>,
-        alpha: T,
-        args: &U,
-        evals: &mut EvalCounts,
-    ) -> Result<Vector<T, B>, ProbeError<T, E>>
-    where
-        P: Gradient<T, B, U, E> + ?Sized,
-    {
-        let x = x0.add_scaled(direction, alpha);
-        evals.record_g();
-        problem
-            .gradient(&x, args)
-            .map_err(|source| ProbeError { alpha, source })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_fg<P, U, E>(
-        problem: &P,
-        x0: &Vector<T, B>,
-        direction: &Vector<T, B>,
-        alpha: T,
-        args: &U,
-        evals: &mut EvalCounts,
-    ) -> Result<(T, Vector<T, B>), ProbeError<T, E>>
-    where
-        P: Gradient<T, B, U, E> + ?Sized,
-    {
-        let x = x0.add_scaled(direction, alpha);
-        evals.record_fg();
-        problem
-            .evaluate_with_gradient(&x, args)
-            .map_err(|source| ProbeError { alpha, source })
-    }
-
     fn secant(a: T, dphi_a: T, b: T, dphi_b: T) -> T {
         a.mul_add(dphi_b, -(b * dphi_a)) / (dphi_b - dphi_a)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn update<P, U, E>(
         &self,
-        problem: &P,
-        x0: &Vector<T, B>,
-        direction: &Vector<T, B>,
-        args: &U,
-        phi0: T,
+        line: &mut SearchLine<'_, T, B, P, U>,
         epsilon_k: T,
         a: T,
         b: T,
         c: T,
-        evals: &mut EvalCounts,
     ) -> Result<(T, T), ProbeError<T, E>>
     where
         P: Gradient<T, B, U, E> + ?Sized,
@@ -225,11 +158,15 @@ where
         if c <= a || c >= b {
             return Ok((a, b));
         }
-        let gradient_c = Self::evaluate_g(problem, x0, direction, c, args, evals)?;
+        let direction = line.direction;
+        let phi0 = line.start.fx;
+        let trial = line.point(c);
+        let error = |source| ProbeError { alpha: c, source };
+        let gradient_c = line.gradient(&trial).map_err(error)?;
         if gradient_c.dot(direction) >= T::zero() {
             return Ok((a, c));
         }
-        let phi_c = Self::evaluate_f(problem, x0, direction, c, args, evals)?;
+        let phi_c = line.value(&trial).map_err(error)?;
         if phi_c <= phi0 + epsilon_k {
             return Ok((c, b));
         }
@@ -237,11 +174,13 @@ where
         let mut b_hat = c;
         for iteration in 0..=self.max_bisects {
             let d = a_hat.mul_add(T::one() - self.theta, self.theta * b_hat);
-            let gradient_d = Self::evaluate_g(problem, x0, direction, d, args, evals)?;
+            let trial = line.point(d);
+            let error = |source| ProbeError { alpha: d, source };
+            let gradient_d = line.gradient(&trial).map_err(error)?;
             if gradient_d.dot(direction) >= T::zero() || iteration == self.max_bisects {
                 return Ok((a_hat, d));
             }
-            let phi_d = Self::evaluate_f(problem, x0, direction, d, args, evals)?;
+            let phi_d = line.value(&trial).map_err(error)?;
             if phi_d <= phi0 + epsilon_k {
                 a_hat = d;
             } else {
@@ -251,59 +190,31 @@ where
         unreachable!("bounded bisection loop always returns")
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn secant2<P, U, E>(
         &self,
-        problem: &P,
-        x0: &Vector<T, B>,
-        direction: &Vector<T, B>,
-        args: &U,
-        phi0: T,
+        line: &mut SearchLine<'_, T, B, P, U>,
         epsilon_k: T,
         a: T,
         dphi_a: T,
         b: T,
         dphi_b: T,
-        evals: &mut EvalCounts,
     ) -> Result<(T, T), ProbeError<T, E>>
     where
         P: Gradient<T, B, U, E> + ?Sized,
     {
         let c = Self::secant(a, dphi_a, b, dphi_b);
-        let (a_star, b_star) = self.update(
-            problem, x0, direction, args, phi0, epsilon_k, a, b, c, evals,
-        )?;
-        if c == a_star {
-            let gradient = Self::evaluate_g(problem, x0, direction, a_star, args, evals)?;
-            self.update(
-                problem,
-                x0,
-                direction,
-                args,
-                phi0,
-                epsilon_k,
-                a_star,
-                b_star,
-                Self::secant(a, dphi_a, a_star, gradient.dot(direction)),
-                evals,
-            )
+        let direction = line.direction;
+        let (a_star, b_star) = self.update(line, epsilon_k, a, b, c)?;
+        let next = if c == a_star {
+            let gradient = line.probe(a_star, SearchLine::gradient)?;
+            Self::secant(a, dphi_a, a_star, gradient.dot(direction))
         } else if c == b_star {
-            let gradient = Self::evaluate_g(problem, x0, direction, b_star, args, evals)?;
-            self.update(
-                problem,
-                x0,
-                direction,
-                args,
-                phi0,
-                epsilon_k,
-                a_star,
-                b_star,
-                Self::secant(b, dphi_b, b_star, gradient.dot(direction)),
-                evals,
-            )
+            let gradient = line.probe(b_star, SearchLine::gradient)?;
+            Self::secant(b, dphi_b, b_star, gradient.dot(direction))
         } else {
-            Ok((a_star, b_star))
-        }
+            return Ok((a_star, b_star));
+        };
+        self.update(line, epsilon_k, a_star, b_star, next)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -331,20 +242,22 @@ where
         args: &U,
         evals: &mut EvalCounts,
     ) -> Result<LineSearchResult<T, B>, E> {
-        let LineSearchStart {
-            x: x0,
-            fx: phi0,
-            gradient: gradient0,
-        } = start;
-        let dphi0 = gradient0.dot(direction);
+        let mut line = SearchLine {
+            start,
+            direction,
+            problem,
+            args,
+            evals,
+        };
+        let phi0 = line.start.fx;
+        let dphi0 = line.start.gradient.dot(direction);
         let epsilon_k = self.epsilon * phi0.abs();
         let search = (|| -> Result<_, ProbeError<T, E>> {
             let mut a = T::epsilon();
             let mut b = max_step.unwrap_or_else(|| T::literal(1e5));
             let mut iteration = 0;
             loop {
-                let (phi_a, gradient_a) =
-                    Self::evaluate_fg(problem, x0, direction, a, args, evals)?;
+                let (phi_a, gradient_a) = line.probe(a, SearchLine::value_and_gradient)?;
                 let dphi_a = gradient_a.dot(direction);
                 if self.satisfies_wolfe(a, phi_a, dphi_a, phi0, dphi0, epsilon_k) {
                     return Ok(Ok(LineSearchOutput {
@@ -353,8 +266,7 @@ where
                         gradient: gradient_a,
                     }));
                 }
-                let (phi_b, gradient_b) =
-                    Self::evaluate_fg(problem, x0, direction, b, args, evals)?;
+                let (phi_b, gradient_b) = line.probe(b, SearchLine::value_and_gradient)?;
                 let dphi_b = gradient_b.dot(direction);
                 if self.satisfies_wolfe(b, phi_b, dphi_b, phi0, dphi0, epsilon_k) {
                     return Ok(Ok(LineSearchOutput {
@@ -363,15 +275,12 @@ where
                         gradient: gradient_b,
                     }));
                 }
-                let (mut next_a, mut next_b) = self.secant2(
-                    problem, x0, direction, args, phi0, epsilon_k, a, dphi_a, b, dphi_b, evals,
-                )?;
+                let (mut next_a, mut next_b) =
+                    self.secant2(&mut line, epsilon_k, a, dphi_a, b, dphi_b)?;
                 if next_b - next_a > self.gamma * (b - a) {
                     let midpoint = (next_a + next_b) / T::literal(2.0);
-                    (next_a, next_b) = self.update(
-                        problem, x0, direction, args, phi0, epsilon_k, next_a, next_b, midpoint,
-                        evals,
-                    )?;
+                    (next_a, next_b) =
+                        self.update(&mut line, epsilon_k, next_a, next_b, midpoint)?;
                 }
                 (a, b) = (next_a, next_b);
                 if iteration > self.max_iterations {
@@ -404,11 +313,7 @@ where
             if !alpha.is_finite() || alpha <= low || alpha >= high {
                 break;
             }
-            let trial = (|| {
-                let fx = Self::evaluate_f(problem, x0, direction, alpha, args, evals)?;
-                let gradient = Self::evaluate_g(problem, x0, direction, alpha, args, evals)?;
-                Ok((fx, gradient))
-            })();
+            let trial = line.probe(alpha, |line, x| Ok((line.value(x)?, line.gradient(x)?)));
             match trial {
                 Ok((fx, gradient)) => {
                     let dphi = gradient.dot(direction);
