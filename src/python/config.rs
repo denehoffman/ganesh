@@ -13,22 +13,12 @@ use crate::{
             SimulatedAnnealingConfig,
         },
         line_search::{HagerZhangLineSearch, MoreThuenteLineSearch, StrongWolfeLineSearch},
-        mcmc::{AIESConfig, AIESMove, ChainStorageMode, ESSConfig, ESSMove},
+        mcmc::{validate_move_weight, AIESConfig, AIESMove, ChainStorageMode, ESSConfig, ESSMove},
         particles::{PSOConfig, SwarmTopology, SwarmUpdateMethod, SwarmVelocityInitializer},
     },
     traits::{PeriodicTransform, TransformChain},
     Bounds, NalgebraProvider, ScaleTransform, Transform,
 };
-
-fn finite_positive(value: f64, name: &str) -> PyResult<()> {
-    if value.is_finite() && value > 0.0 {
-        Ok(())
-    } else {
-        Err(PyValueError::new_err(format!(
-            "{name} must be finite and positive"
-        )))
-    }
-}
 
 #[derive(Clone, Debug)]
 enum TransformSpec {
@@ -301,8 +291,7 @@ macro_rules! apply_common {
     ($config:expr, $names:expr, $transform:expr) => {{
         let mut config = $config;
         if let Some(names) = &$names {
-            config =
-                crate::traits::SupportsParameterNames::with_parameter_names(config, names.clone());
+            config = crate::traits::SupportsParameterNames::with_parameter_names(config, names);
         }
         if let Some(transform) = &$transform {
             config = config.with_transform(transform.build()?);
@@ -477,8 +466,7 @@ impl PyLBFGSBConfig {
             config = config.with_bounds(bounds.clone())?;
         }
         if let Some(names) = &self.parameter_names {
-            config =
-                crate::traits::SupportsParameterNames::with_parameter_names(config, names.clone());
+            config = crate::traits::SupportsParameterNames::with_parameter_names(config, names);
         }
         if let Some(transform) = &self.transform {
             config = config.with_transform(transform.build()?)?;
@@ -757,76 +745,50 @@ impl PySimulatedAnnealingConfig {
 /// Weighted affine-invariant ensemble move.
 #[pyclass(name = "AIESMove", frozen, from_py_object)]
 #[derive(Clone, Debug)]
-pub struct PyAIESMove {
-    kind: String,
-    scale: f64,
-    weight: f64,
-}
+pub struct PyAIESMove((AIESMove, f64));
 
 #[pymethods]
 impl PyAIESMove {
     #[staticmethod]
     #[pyo3(signature = (*, scale=2.0, weight=1.0))]
     fn stretch(scale: f64, weight: f64) -> PyResult<Self> {
-        let value = Self {
-            kind: "stretch".into(),
-            scale,
-            weight,
-        };
-        value.to_rust().map_err(super::ganesh_error)?;
-        Ok(value)
+        AIESMove::custom_stretch(scale, weight)
+            .map(Self)
+            .map_err(super::ganesh_error)
     }
     #[staticmethod]
     #[pyo3(signature = (*, weight=1.0))]
     fn walk(weight: f64) -> PyResult<Self> {
-        let value = Self {
-            kind: "walk".into(),
-            scale: 2.0,
-            weight,
-        };
-        value.to_rust().map_err(super::ganesh_error)?;
-        Ok(value)
+        validate_move_weight(weight).map_err(super::ganesh_error)?;
+        Ok(Self(AIESMove::walk(weight)))
     }
 }
 
 impl PyAIESMove {
     /// Convert to a weighted Rust AIES move.
-    pub fn to_rust(&self) -> crate::error::GaneshResult<(AIESMove, f64)> {
-        if !self.weight.is_finite() || self.weight < 0.0 {
-            return Err(crate::error::GaneshError::ConfigError(
-                "move weight must be finite and non-negative".into(),
-            ));
-        }
-        match self.kind.as_str() {
-            "stretch" => AIESMove::custom_stretch(self.scale, self.weight),
-            "walk" => Ok(AIESMove::walk(self.weight)),
-            _ => unreachable!(),
-        }
+    pub const fn to_rust(&self) -> crate::error::GaneshResult<(AIESMove, f64)> {
+        Ok(self.0)
     }
 }
 
 /// Weighted ensemble-slice move.
 #[pyclass(name = "ESSMove", frozen, from_py_object)]
 #[derive(Clone, Debug)]
-pub struct PyESSMove {
-    kind: String,
-    scale: f64,
-    rescale_covariance: f64,
-    components: usize,
-    weight: f64,
-}
+pub struct PyESSMove((ESSMove, f64));
 
 #[pymethods]
 impl PyESSMove {
     #[staticmethod]
     #[pyo3(signature = (*, weight=1.0))]
     fn differential(weight: f64) -> PyResult<Self> {
-        Self::make("differential", 1.0, 1.0, 1, weight)
+        validate_move_weight(weight).map_err(super::ganesh_error)?;
+        Ok(Self(ESSMove::differential(weight)))
     }
     #[staticmethod]
     #[pyo3(signature = (*, weight=1.0))]
     fn gaussian(weight: f64) -> PyResult<Self> {
-        Self::make("gaussian", 1.0, 1.0, 1, weight)
+        validate_move_weight(weight).map_err(super::ganesh_error)?;
+        Ok(Self(ESSMove::gaussian(weight)))
     }
     #[staticmethod]
     #[pyo3(signature = (*, scale=1.0, rescale_covariance=0.001, components=5, weight=1.0))]
@@ -836,113 +798,54 @@ impl PyESSMove {
         components: usize,
         weight: f64,
     ) -> PyResult<Self> {
-        Self::make("global", scale, rescale_covariance, components, weight)
+        ESSMove::custom_global(
+            weight,
+            Some(scale),
+            Some(rescale_covariance),
+            Some(components),
+        )
+        .map(Self)
+        .map_err(super::ganesh_error)
     }
 }
 
 impl PyESSMove {
-    fn make(
-        kind: &str,
-        scale: f64,
-        rescale_covariance: f64,
-        components: usize,
-        weight: f64,
-    ) -> PyResult<Self> {
-        let value = Self {
-            kind: kind.into(),
-            scale,
-            rescale_covariance,
-            components,
-            weight,
-        };
-        value.to_rust().map_err(super::ganesh_error)?;
-        Ok(value)
-    }
     /// Convert to a weighted Rust ESS move.
-    pub fn to_rust(&self) -> crate::error::GaneshResult<(ESSMove, f64)> {
-        if !self.weight.is_finite() || self.weight < 0.0 {
-            return Err(crate::error::GaneshError::ConfigError(
-                "move weight must be finite and non-negative".into(),
-            ));
-        }
-        match self.kind.as_str() {
-            "differential" => Ok(ESSMove::differential(self.weight)),
-            "gaussian" => Ok(ESSMove::gaussian(self.weight)),
-            "global" => ESSMove::custom_global(
-                self.weight,
-                Some(self.scale),
-                Some(self.rescale_covariance),
-                Some(self.components),
-            ),
-            _ => unreachable!(),
-        }
+    pub const fn to_rust(&self) -> crate::error::GaneshResult<(ESSMove, f64)> {
+        Ok(self.0)
     }
 }
 
-/// Chain retention settings shared by Ganesh's MCMC algorithms.
+/// Chain retention settings shared by ganesh's MCMC algorithms.
 #[pyclass(name = "ChainStorage", frozen, from_py_object)]
 #[derive(Clone, Debug)]
-pub struct PyChainStorage {
-    kind: String,
-    value: Option<usize>,
-    max_samples: Option<usize>,
-}
+pub struct PyChainStorage(ChainStorageMode);
 
 #[pymethods]
 impl PyChainStorage {
     #[staticmethod]
-    fn full() -> Self {
-        Self {
-            kind: "full".into(),
-            value: None,
-            max_samples: None,
-        }
+    const fn full() -> Self {
+        Self(ChainStorageMode::Full)
     }
     #[staticmethod]
     fn rolling(window: usize) -> PyResult<Self> {
-        let value = Self {
-            kind: "rolling".into(),
-            value: Some(window),
-            max_samples: None,
-        };
-        value.to_rust().map_err(super::ganesh_error)?;
-        Ok(value)
+        ChainStorageMode::rolling(window)
+            .map(Self)
+            .map_err(super::ganesh_error)
     }
     #[staticmethod]
     #[pyo3(signature = (keep_every, *, max_samples=None))]
     fn sampled(keep_every: usize, max_samples: Option<usize>) -> PyResult<Self> {
-        let value = Self {
-            kind: "sampled".into(),
-            value: Some(keep_every),
-            max_samples,
-        };
-        value.to_rust().map_err(super::ganesh_error)?;
-        Ok(value)
+        ChainStorageMode::sampled(keep_every, max_samples)
+            .map(Self)
+            .map_err(super::ganesh_error)
     }
 }
 
 impl PyChainStorage {
     /// Convert to Rust chain-storage settings.
-    pub fn to_rust(&self) -> crate::error::GaneshResult<ChainStorageMode> {
-        let positive = |name: &str, value: Option<usize>| {
-            value.filter(|value| *value > 0).ok_or_else(|| {
-                crate::error::GaneshError::ConfigError(format!("{name} must be positive"))
-            })
-        };
-        match self.kind.as_str() {
-            "full" => Ok(ChainStorageMode::Full),
-            "rolling" => Ok(ChainStorageMode::Rolling {
-                window: positive("window", self.value)?,
-            }),
-            "sampled" => Ok(ChainStorageMode::Sampled {
-                keep_every: positive("keep_every", self.value)?,
-                max_samples: self
-                    .max_samples
-                    .map(|value| positive("max_samples", Some(value)))
-                    .transpose()?,
-            }),
-            _ => unreachable!(),
-        }
+    pub const fn to_rust(&self) -> crate::error::GaneshResult<ChainStorageMode> {
+        Ok(self.0)
     }
 }
 
@@ -967,7 +870,6 @@ impl PyAIESConfig {
         parameter_names: Option<Vec<String>>,
         transform: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        finite_positive(stretch_scale, "stretch_scale")?;
         let value = Self {
             stretch_scale,
             moves,
@@ -984,14 +886,9 @@ impl PyAIESConfig {
     pub fn to_rust(&self) -> crate::error::GaneshResult<AIESConfig> {
         let mut config = AIESConfig::default()
             .with_stretch_scale(self.stretch_scale)?
-            .with_chain_storage(self.chain_storage.to_rust()?);
+            .with_chain_storage(self.chain_storage.0);
         if let Some(moves) = &self.moves {
-            config = config.with_moves(
-                moves
-                    .iter()
-                    .map(PyAIESMove::to_rust)
-                    .collect::<Result<Vec<_>, _>>()?,
-            )?;
+            config = config.with_moves(moves.iter().map(|proposal| proposal.0))?;
         }
         Ok(apply_common!(config, self.parameter_names, self.transform))
     }
@@ -1046,14 +943,9 @@ impl PyESSConfig {
             .with_max_shrink_steps(self.max_shrink_steps)?
             .with_adaptive_steps(self.adaptive_steps)
             .with_direction_scale(self.direction_scale)?
-            .with_chain_storage(self.chain_storage.to_rust()?);
+            .with_chain_storage(self.chain_storage.0);
         if let Some(moves) = &self.moves {
-            config = config.with_moves(
-                moves
-                    .iter()
-                    .map(PyESSMove::to_rust)
-                    .collect::<Result<Vec<_>, _>>()?,
-            )?;
+            config = config.with_moves(moves.iter().map(|proposal| proposal.0))?;
         }
         Ok(apply_common!(config, self.parameter_names, self.transform))
     }
@@ -1222,7 +1114,13 @@ mod tests {
     #[test]
     fn invalid_component_settings_fail_eagerly() {
         assert!(PyAIESMove::stretch(1.0, 1.0).is_err());
+        assert!(PyAIESMove::walk(f64::NAN).is_err());
         assert!(PyESSMove::global(1.0, 0.001, 1, 1.0).is_err());
+        assert!(PyESSMove::gaussian(-1.0).is_err());
         assert!(PyChainStorage::rolling(0).is_err());
+        assert!(PyChainStorage::sampled(0, Some(1)).is_err());
+        assert!(PyChainStorage::sampled(1, Some(0)).is_err());
+        let moves = vec![PyAIESMove::walk(f64::MAX).unwrap(); 2];
+        assert!(PyAIESConfig::new(2.0, Some(moves), None, None, None).is_err());
     }
 }

@@ -21,6 +21,7 @@
 //! an error.
 
 use crate::core::{LinearAlgebra, RandomScalar, Vector};
+use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{Algorithm, Terminator};
 use fastrand::Rng;
 use nalgebra::DVector;
@@ -49,6 +50,38 @@ pub enum ChainStorageMode {
 }
 
 impl ChainStorageMode {
+    /// Retain a rolling window of draws for each walker.
+    ///
+    /// # Errors
+    /// Returns a configuration error if the window is zero.
+    pub fn rolling(window: usize) -> GaneshResult<Self> {
+        if window == 0 {
+            return Err(GaneshError::ConfigError("window must be positive".into()));
+        }
+        Ok(Self::Rolling { window })
+    }
+
+    /// Retain every `keep_every`th draw, with an optional limit per walker.
+    ///
+    /// # Errors
+    /// Returns a configuration error if the interval or the supplied limit is zero.
+    pub fn sampled(keep_every: usize, max_samples: Option<usize>) -> GaneshResult<Self> {
+        if keep_every == 0 {
+            return Err(GaneshError::ConfigError(
+                "keep_every must be positive".into(),
+            ));
+        }
+        if max_samples == Some(0) {
+            return Err(GaneshError::ConfigError(
+                "max_samples must be positive".into(),
+            ));
+        }
+        Ok(Self::Sampled {
+            keep_every,
+            max_samples,
+        })
+    }
+
     pub(crate) const fn history_limit(self) -> Option<usize> {
         match self {
             Self::Full => None,
@@ -67,6 +100,57 @@ pub mod ess;
 pub use ess::{ESSConfig, ESSInit, ESSMove, ESS};
 
 pub use crate::core::mcmc_diagnostics::integrated_autocorrelation_times;
+
+pub(crate) fn validate_move_weight<T: RandomScalar>(weight: T) -> GaneshResult<()> {
+    if !weight.is_finite() || weight < T::zero() {
+        return Err(GaneshError::ConfigError(
+            "move weight must be finite and non-negative".into(),
+        ));
+    }
+    Ok(())
+}
+
+struct MoveMixture<M, T> {
+    entries: Vec<(M, T)>,
+    total: T,
+}
+
+impl<M: Copy, T: RandomScalar> MoveMixture<M, T> {
+    fn new(
+        moves: impl IntoIterator<Item = (M, T)>,
+        family: &str,
+        validate: impl Fn(M) -> GaneshResult<()>,
+    ) -> GaneshResult<Self> {
+        let mut entries = Vec::new();
+        let mut total = T::zero();
+        for (proposal, weight) in moves {
+            validate_move_weight(weight)?;
+            validate(proposal)?;
+            if weight > T::zero() {
+                total = total + weight;
+                entries.push((proposal, weight));
+            }
+        }
+        if entries.is_empty() || !total.is_finite() {
+            return Err(GaneshError::ConfigError(format!(
+                "{family} move weights must have a finite positive sum"
+            )));
+        }
+        Ok(Self { entries, total })
+    }
+
+    fn draw(&self, rng: &mut Rng) -> M {
+        let mut draw = T::random_unit(rng) * self.total;
+        for &(proposal, weight) in &self.entries {
+            if draw < weight {
+                return proposal;
+            }
+            draw = draw - weight;
+        }
+        // Rounding can leave a draw at the end of the final interval.
+        self.entries[self.entries.len() - 1].0
+    }
+}
 
 // Move order is independent of walker positions. Smaller groups leave more
 // complementary walkers for moves that need them, down to serial updates.
@@ -306,6 +390,46 @@ mod transition_tests {
     use crate::Bounds;
     use std::{cell::Cell, convert::Infallible};
 
+    #[test]
+    fn sampler_configs_reject_invalid_move_mixtures() {
+        for weights in [
+            [0.0, 0.0],
+            [1.0, -1.0],
+            [1.0, f64::NAN],
+            [1.0, f64::INFINITY],
+            [f64::MAX, f64::MAX],
+        ] {
+            assert!(AIESConfig::<f64>::default()
+                .with_moves(weights.map(AIESMove::walk))
+                .is_err());
+            assert!(ESSConfig::<f64>::default()
+                .with_moves(weights.map(ESSMove::differential))
+                .is_err());
+        }
+        assert!(AIESConfig::<f64>::default()
+            .with_moves([(AIESMove::Stretch { scale: f64::NAN }, 1.0)])
+            .is_err());
+        assert!(ESSConfig::<f64>::default()
+            .with_moves([(
+                ESSMove::Global {
+                    scale: 1.0,
+                    rescale_covariance: f64::INFINITY,
+                    components: 5,
+                },
+                1.0,
+            )])
+            .is_err());
+    }
+
+    #[test]
+    fn rounded_move_draws_never_select_a_zero_weight_move() {
+        let mixture =
+            MoveMixture::new([('a', f32::from_bits(1)), ('b', 0.0)], "test", |_| Ok(())).unwrap();
+        let mut rng = Rng::with_seed(6);
+        for _ in 0..32 {
+            assert_eq!(mixture.draw(&mut rng), 'a');
+        }
+    }
     struct StandardNormal;
 
     impl LogDensity for StandardNormal {

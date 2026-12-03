@@ -13,6 +13,36 @@ fn declarative_submodule_can_be_reexported_downstream() {
 }
 
 #[test]
+fn rust_and_python_terminators_reject_invalid_absolute_tolerances() {
+    use ganesh::{
+        algorithms::gradient::{
+            ConjugateGradientGTerminator, LBFGSBFTerminator, LBFGSBGTerminator,
+            LBFGSBInfNormGTerminator, TrustRegionGTerminator,
+        },
+        python::PyLBFGSBGTerminator,
+    };
+    use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+
+    Python::initialize();
+    for tolerance in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        assert!(ConjugateGradientGTerminator::new(tolerance).is_err());
+        assert!(LBFGSBFTerminator::new(tolerance).is_err());
+        assert!(LBFGSBGTerminator::new(tolerance).is_err());
+        assert!(LBFGSBInfNormGTerminator::new(tolerance).is_err());
+        assert!(TrustRegionGTerminator::new(tolerance).is_err());
+        Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("eps_abs", tolerance).unwrap();
+            let error = py
+                .get_type::<PyLBFGSBGTerminator>()
+                .call((), Some(&kwargs))
+                .unwrap_err();
+            assert!(error.is_instance_of::<PyValueError>(py));
+        });
+    }
+}
+
+#[test]
 fn python_max_steps_zero_stops_after_initializing() {
     use ganesh::{
         algorithms::gradient_free::{DifferentialEvolution, DifferentialEvolutionConfig},

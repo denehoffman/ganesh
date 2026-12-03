@@ -3,12 +3,14 @@
 #![allow(clippy::suboptimal_flops)]
 
 use crate::algorithms::mcmc::{
-    aies::validate_walkers, centered_walkers, ensemble_groups, ChainStorageMode, EnsembleStatus,
+    aies::validate_walkers, centered_walkers, ensemble_groups, validate_move_weight,
+    ChainStorageMode, EnsembleStatus, MoveMixture,
 };
 use crate::core::{
     utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, MaxSteps,
     NalgebraProvider, RandomScalar, Vector,
 };
+use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
     Algorithm, LogDensity, StopReason, SupportsParameterNames, Transform, TransformedProblem,
 };
@@ -398,35 +400,43 @@ impl<T: RandomScalar> ESSMove<T> {
     /// A global move with custom hyperparameters.
     ///
     /// # Errors
-    /// Returns a configuration error for non-positive scales or fewer than two components.
+    /// Returns a configuration error for an invalid weight, nonfinite or nonpositive scales,
+    /// or fewer than two components.
     pub fn custom_global(
         weight: T,
         scale: Option<T>,
         rescale_covariance: Option<T>,
         components: Option<usize>,
     ) -> crate::error::GaneshResult<(Self, T)> {
-        let scale = scale.unwrap_or_else(T::one);
-        let rescale_covariance = rescale_covariance.unwrap_or_else(|| T::literal(0.001));
-        let components = components.unwrap_or(5);
-        if !scale.is_finite()
-            || scale <= T::zero()
-            || !rescale_covariance.is_finite()
-            || rescale_covariance <= T::zero()
-            || components < 2
-        {
-            return Err(crate::error::GaneshError::ConfigError(
-                "ESS global move requires positive finite scales and at least two components"
-                    .to_string(),
-            ));
-        }
-        Ok((
+        validate_move_weight(weight)?;
+        let proposal = Self::Global {
+            scale: scale.unwrap_or_else(T::one),
+            rescale_covariance: rescale_covariance.unwrap_or_else(|| T::literal(0.001)),
+            components: components.unwrap_or(5),
+        };
+        proposal.validate()?;
+        Ok((proposal, weight))
+    }
+
+    fn validate(self) -> GaneshResult<()> {
+        match self {
             Self::Global {
                 scale,
                 rescale_covariance,
                 components,
-            },
-            weight,
-        ))
+            } if !scale.is_finite()
+                || scale <= T::zero()
+                || !rescale_covariance.is_finite()
+                || rescale_covariance <= T::zero()
+                || components < 2 =>
+            {
+                Err(GaneshError::ConfigError(
+                    "ESS global move requires positive finite scales and at least two components"
+                        .into(),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -436,8 +446,8 @@ pub struct ESSConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvid
     bracket_width: T,
     /// Per-walker limits on bracket expansions and shrink evaluations.
     max_shrink_steps: usize,
-    /// Weighted direction-move mixture; an empty list uses a differential move.
-    moves: Vec<(ESSMove<T>, T)>,
+    /// Weighted direction moves, with the differential move used when omitted.
+    moves: Option<MoveMixture<ESSMove<T>, T>>,
     /// Number of initial steps during which the direction scale is adapted.
     adaptive_steps: usize,
     /// Initial direction scale.
@@ -465,7 +475,7 @@ where
         Self {
             bracket_width: T::one(),
             max_shrink_steps: 10_000,
-            moves: Vec::new(),
+            moves: None,
             adaptive_steps: 0,
             direction_scale: T::one(),
             chain_storage: ChainStorageMode::default(),
@@ -532,24 +542,13 @@ where
     /// Replace the weighted direction-move mixture.
     ///
     /// # Errors
-    /// Returns a configuration error when weights are invalid or all zero.
+    /// Returns a configuration error for invalid moves or weights, or if the
+    /// weights do not have a finite positive sum.
     pub fn with_moves<I>(mut self, moves: I) -> crate::error::GaneshResult<Self>
     where
         I: IntoIterator<Item = (ESSMove<T>, T)>,
     {
-        let moves: Vec<_> = moves.into_iter().collect();
-        if moves.is_empty()
-            || moves
-                .iter()
-                .any(|(_, weight)| !weight.is_finite() || *weight < T::zero())
-            || moves.iter().all(|(_, weight)| *weight == T::zero())
-        {
-            return Err(crate::error::GaneshError::ConfigError(
-                "ESS move weights must be finite, non-negative, and include a positive entry"
-                    .to_string(),
-            ));
-        }
-        self.moves = moves;
+        self.moves = Some(MoveMixture::new(moves, "ESS", ESSMove::validate)?);
         Ok(self)
     }
 
@@ -642,23 +641,6 @@ where
         }
         value
     }
-
-    fn choose_move(moves: &[(ESSMove<T>, T)], rng: &mut Rng) -> ESSMove<T> {
-        if moves.is_empty() {
-            return ESSMove::Differential;
-        }
-        let total = moves
-            .iter()
-            .fold(T::zero(), |sum, (_, weight)| sum + *weight);
-        let mut draw = T::random_unit(rng) * total;
-        for (proposal, weight) in moves {
-            if draw < *weight {
-                return *proposal;
-            }
-            draw = draw - *weight;
-        }
-        moves[moves.len() - 1].0
-    }
 }
 
 impl<T, B> Default for ESS<T, B>
@@ -713,7 +695,10 @@ where
         let mut walkers = status.walkers.clone();
         let mut log_density = status.log_density.clone();
         let mut rng = self.rng.clone();
-        let selected_move = Self::choose_move(&config.moves, &mut rng);
+        let selected_move = config
+            .moves
+            .as_ref()
+            .map_or(ESSMove::Differential, |moves| moves.draw(&mut rng));
         let mixture_components = match selected_move {
             ESSMove::Global { components, .. } if (2..walkers.len()).contains(&components) => {
                 Some(components)

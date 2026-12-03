@@ -1,6 +1,8 @@
 //! Scalar- and linear-algebra-generic affine-invariant ensemble sampling.
 
-use crate::algorithms::mcmc::{centered_walkers, ensemble_groups, ChainStorageMode};
+use crate::algorithms::mcmc::{
+    centered_walkers, ensemble_groups, validate_move_weight, ChainStorageMode, MoveMixture,
+};
 use crate::core::{
     utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary, MaxSteps,
     NalgebraProvider, RandomScalar, Vector,
@@ -237,19 +239,29 @@ impl<T: RandomScalar> AIESMove<T> {
     /// A stretch move with a custom scale paired with a selection weight.
     ///
     /// # Errors
-    /// Returns a configuration error when `scale` is not finite and greater than one.
+    /// Returns a configuration error unless the scale is finite and greater than one and
+    /// the weight is finite and nonnegative.
     pub fn custom_stretch(scale: T, weight: T) -> crate::error::GaneshResult<(Self, T)> {
-        if !scale.is_finite() || scale <= T::one() {
-            return Err(crate::error::GaneshError::ConfigError(
-                "AIES stretch scale must be finite and greater than one".to_string(),
-            ));
-        }
-        Ok((Self::Stretch { scale }, weight))
+        validate_move_weight(weight)?;
+        let proposal = Self::Stretch { scale };
+        proposal.validate()?;
+        Ok((proposal, weight))
     }
 
     /// A walk move paired with a selection weight.
     pub const fn walk(weight: T) -> (Self, T) {
         (Self::Walk, weight)
+    }
+
+    fn validate(self) -> GaneshResult<()> {
+        match self {
+            Self::Stretch { scale } if !scale.is_finite() || scale <= T::one() => {
+                Err(GaneshError::ConfigError(
+                    "AIES stretch scale must be finite and greater than one".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -306,8 +318,8 @@ where
 pub struct AIESConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// Stretch-move scale, required to be greater than one.
     stretch_scale: T,
-    /// Weighted proposal moves; an empty list uses `stretch_scale` for compatibility.
-    moves: Vec<(AIESMove<T>, T)>,
+    /// Weighted proposal moves, with the default stretch move used when omitted.
+    moves: Option<MoveMixture<AIESMove<T>, T>>,
     /// Chain retention policy.
     chain_storage: ChainStorageMode,
     /// Optional names for the sampled parameters.
@@ -330,7 +342,7 @@ where
     fn default() -> Self {
         Self {
             stretch_scale: T::literal(2.0),
-            moves: Vec::new(),
+            moves: None,
             chain_storage: ChainStorageMode::default(),
             parameter_names: None,
             transform: None,
@@ -353,11 +365,10 @@ where
     /// # Errors
     /// Returns a configuration error unless the scale is finite and greater than one.
     pub fn with_stretch_scale(mut self, stretch_scale: T) -> crate::error::GaneshResult<Self> {
-        if !stretch_scale.is_finite() || stretch_scale <= T::one() {
-            return Err(crate::error::GaneshError::ConfigError(
-                "AIES stretch scale must be finite and greater than one".to_string(),
-            ));
+        AIESMove::Stretch {
+            scale: stretch_scale,
         }
+        .validate()?;
         self.stretch_scale = stretch_scale;
         Ok(self)
     }
@@ -365,24 +376,13 @@ where
     /// Replace the weighted proposal-move mixture.
     ///
     /// # Errors
-    /// Returns a configuration error when weights are invalid or all zero.
+    /// Returns a configuration error for invalid moves or weights, or if the
+    /// weights do not have a finite positive sum.
     pub fn with_moves<I>(mut self, moves: I) -> crate::error::GaneshResult<Self>
     where
         I: IntoIterator<Item = (AIESMove<T>, T)>,
     {
-        let moves: Vec<_> = moves.into_iter().collect();
-        if moves.is_empty()
-            || moves
-                .iter()
-                .any(|(_, weight)| !weight.is_finite() || *weight < T::zero())
-            || moves.iter().all(|(_, weight)| *weight == T::zero())
-        {
-            return Err(crate::error::GaneshError::ConfigError(
-                "AIES move weights must be finite, non-negative, and include a positive entry"
-                    .to_string(),
-            ));
-        }
-        self.moves = moves;
+        self.moves = Some(MoveMixture::new(moves, "AIES", AIESMove::validate)?);
         Ok(self)
     }
 
@@ -471,20 +471,6 @@ where
         let root = T::one() + (scale - T::one()) * T::random_unit(rng);
         root * root / scale
     }
-
-    fn choose_move(moves: &[(AIESMove<T>, T)], rng: &mut Rng) -> AIESMove<T> {
-        let total = moves
-            .iter()
-            .fold(T::zero(), |sum, (_, weight)| sum + *weight);
-        let mut draw = T::random_unit(rng) * total;
-        for (proposal, weight) in moves {
-            if draw < *weight {
-                return *proposal;
-            }
-            draw = draw - *weight;
-        }
-        moves[moves.len() - 1].0
-    }
 }
 
 impl<T, B> Default for AIES<T, B>
@@ -516,10 +502,12 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         if init.walkers.len() < 3
-            && config
-                .moves
-                .iter()
-                .any(|(proposal, weight)| matches!(proposal, AIESMove::Walk) && *weight > T::zero())
+            && config.moves.as_ref().is_some_and(|moves| {
+                moves
+                    .entries
+                    .iter()
+                    .any(|(proposal, _)| matches!(proposal, AIESMove::Walk))
+            })
         {
             status.reset();
             status
@@ -550,13 +538,12 @@ where
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         let dimension = status.walkers[0].len();
         let mut rng = self.rng.clone();
-        let selected_move = if config.moves.is_empty() {
+        let selected_move = config.moves.as_ref().map_or(
             AIESMove::Stretch {
                 scale: config.stretch_scale,
-            }
-        } else {
-            Self::choose_move(&config.moves, &mut rng)
-        };
+            },
+            |moves| moves.draw(&mut rng),
+        );
         let (minimum_complement, message) = match selected_move {
             AIESMove::Stretch { .. } => (1, "Stretch Move"),
             AIESMove::Walk => (2, "Walk Move"),

@@ -359,8 +359,9 @@ mod tests {
     use super::*;
     use crate::{
         algorithms::gradient::{LBFGSBConfig, LBFGSB},
-        core::{summary::HasParameterNames, MaxSteps},
+        core::MaxSteps,
         test_functions::Rosenbrock,
+        traits::SupportsParameterNames,
         Vector,
     };
 

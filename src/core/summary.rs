@@ -3,7 +3,7 @@ use crate::{
         mcmc_diagnostics::diagnostics_from_chain, EvalCounts, LinearAlgebra, MCMCDiagnostics,
         Matrix, NalgebraProvider, RealScalar, Vector,
     },
-    traits::{ScalarBound, StatusMessage, Transform},
+    traits::{ScalarBound, StatusMessage, SupportsParameterNames, Transform},
     DVector,
 };
 use serde::Serialize;
@@ -16,26 +16,6 @@ use tabled::{
         Style, Theme,
     },
 };
-
-/// A trait used with the associated [`Summary`](`crate::traits::Algorithm`) type to set parameter names.
-pub trait HasParameterNames: Sized {
-    /// A mutable reference to the parameter names.
-    fn get_parameter_names_mut(&mut self) -> &mut Option<Vec<String>>;
-    /// Set the names associated with each parameter.
-    fn with_parameter_names<I, S>(mut self, parameter_names: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        *self.get_parameter_names_mut() = Some(
-            parameter_names
-                .into_iter()
-                .map(|s| s.as_ref().to_string())
-                .collect(),
-        );
-        self
-    }
-}
 
 /// A rendered summary containing both human-readable and machine-readable representations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,7 +282,7 @@ where
     }
 }
 
-impl<T, B> HasParameterNames for MinimizationSummary<T, B>
+impl<T, B> SupportsParameterNames for MinimizationSummary<T, B>
 where
     T: RealScalar,
     B: LinearAlgebra<T>,
@@ -464,7 +444,7 @@ where
     }
 }
 
-impl<T, B> HasParameterNames for MCMCSummary<T, B>
+impl<T, B> SupportsParameterNames for MCMCSummary<T, B>
 where
     T: RealScalar,
     B: LinearAlgebra<T>,
