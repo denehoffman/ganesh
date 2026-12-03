@@ -40,8 +40,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Preserve the last completed Nelder–Mead simplex when a step exceeds its evaluation budget (§3.2, `2b9c63c`).
 - [x] Preserve the last completed CMA-ES generation and simulated annealing fit on evaluation-budget stops (§3.2, `07f7dc2`).
 - [x] Preserve the last completed particle-swarm sweep and return finite initial fits on evaluation-budget stops (§3.2, `3df8ebf`).
-- [x] Preserve completed AIES and ESS draws on evaluation-budget stops (§3.2).
-- [ ] Add rank and identifiability to uncertainty reporting and exercise a downstream laddu migration (§3.3, §9.4).
+- [x] Preserve completed AIES and ESS draws on evaluation-budget stops (§3.2, `7576472`).
+- [x] Report numerical Hessian rank and unresolved directions in Rust, JSON, and Python, and exercise the laddu-fit adapter in a temporary checkout (§3.3, §9.4).
+- [ ] Apply the uncertainty migration in laddu and validate its Python integration (§3.3, §9.4).
 - [ ] Share common minimization summary construction and line-search probe handling (§3.6–7).
 - [ ] Simplify observer snapshots, parameter validation, and closure-based objectives (§3.5, §3.9–10).
 - [ ] Add a checked rectangular affine parameter map and reuse point-local transform derivatives (§9.2–3).

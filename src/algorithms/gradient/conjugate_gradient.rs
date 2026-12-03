@@ -2,8 +2,8 @@ use crate::algorithms::{
     gradient::GradientStatus, line_search::StrongWolfeLineSearch, stop_on_evaluation_limit,
 };
 use crate::core::{
-    Callbacks, LinearAlgebra, MaxSteps, MinimizationSummary, NalgebraProvider, PseudoInverse,
-    RealScalar, Vector,
+    Callbacks, LinearAlgebra, MaxSteps, MinimizationSummary, NalgebraProvider, RealScalar,
+    SymmetricEigen, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
@@ -59,7 +59,7 @@ impl<T, B, L, P, U, E>
     > for ConjugateGradientGTerminator<T>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone
@@ -286,7 +286,7 @@ where
 impl<T, B, L, P, U, E> Algorithm<P, GradientStatus<T, B>, U, E> for ConjugateGradient<T, B, L>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone

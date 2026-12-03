@@ -4,7 +4,7 @@ use std::{marker::PhantomData, ops::ControlFlow};
 
 use crate::core::{
     Callbacks, EvalCounts, LinearAlgebra, LinearSolve, Matrix, MinimizationSummary,
-    NalgebraProvider, PseudoInverse, RealScalar, Vector,
+    NalgebraProvider, RealScalar, SymmetricEigen, Vector,
 };
 pub use crate::traits::{Algorithm, CostFunction, Gradient, Status, Transform, TransformedProblem};
 use crate::{
@@ -51,7 +51,7 @@ impl<T, B, P, U, E>
     for TrustRegionGTerminator<T>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + LinearSolve<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
 {
     fn check_for_termination(
@@ -409,7 +409,7 @@ where
 impl<T, B, P, U, E> Algorithm<P, GradientStatus<T, B>, U, E> for TrustRegion<T, B>
 where
     T: RealScalar,
-    B: LinearSolve<T> + PseudoInverse<T>,
+    B: LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
 {
     type Summary = MinimizationSummary<T, B>;

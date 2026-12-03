@@ -110,6 +110,10 @@ pub enum UncertaintyFailure {
     InvalidHessian,
     /// The linear algebra provider could not compute the pseudoinverse.
     PseudoinverseFailed,
+    /// The linear algebra provider could not decompose the symmetric Hessian.
+    EigendecompositionFailed,
+    /// The Hessian has a negative eigenvalue whose magnitude exceeds the rank tolerance.
+    NegativeCurvature,
     /// The computed covariance had the wrong shape, nonfinite entries, or negative variances.
     InvalidCovariance,
     /// The evaluation budget prevented the final Hessian estimate.
@@ -123,6 +127,8 @@ impl Display for UncertaintyFailure {
             Self::HessianEvaluationFailed => "final Hessian evaluation failed",
             Self::InvalidHessian => "invalid final Hessian",
             Self::PseudoinverseFailed => "Hessian pseudoinverse failed",
+            Self::EigendecompositionFailed => "Hessian eigendecomposition failed",
+            Self::NegativeCurvature => "final Hessian has negative curvature",
             Self::InvalidCovariance => "invalid covariance",
             Self::EvaluationLimit => "evaluation budget exhausted",
         })
@@ -134,7 +140,7 @@ impl Display for UncertaintyFailure {
 #[serde(
     tag = "status",
     rename_all = "snake_case",
-    bound(serialize = "B::VectorStorage: Serialize, B::MatrixStorage: Serialize")
+    bound(serialize = "T: Serialize, B::VectorStorage: Serialize, B::MatrixStorage: Serialize")
 )]
 #[non_exhaustive]
 pub enum Uncertainty<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
@@ -143,19 +149,61 @@ pub enum Uncertainty<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider
     NotRequested,
     /// Local curvature estimate in external parameter coordinates.
     ///
-    /// The estimate uses the Hessian pseudoinverse with the objective's normalization.
-    /// It does not account for active constraints or identify unresolved directions.
+    /// The covariance uses the inverse Hessian and the objective's normalization. The
+    /// estimate does not account for active constraints.
     Estimated {
-        /// Pseudoinverse of the final objective Hessian.
+        /// Inverse of the final objective Hessian after symmetrization.
         covariance: Matrix<T, B>,
         /// Square roots of the diagonal entries of the covariance matrix.
         standard_errors: Vector<T, B>,
+        /// Absolute eigenvalue cutoff used to determine numerical rank.
+        eigenvalue_tolerance: T,
+    },
+    /// The final Hessian has directions that the local curvature cannot resolve.
+    ///
+    /// The directions are expressed in external parameter coordinates. The pseudoinverse
+    /// can be used for a linear combination orthogonal to every unresolved direction.
+    RankDeficient {
+        /// Number of eigenvalues above the cutoff.
+        rank: usize,
+        /// Absolute eigenvalue cutoff used to determine numerical rank.
+        eigenvalue_tolerance: T,
+        /// Orthonormal eigenvectors for the unresolved directions.
+        unresolved_directions: Vec<Vector<T, B>>,
+        /// Hessian pseudoinverse on the resolved subspace.
+        pseudoinverse: Matrix<T, B>,
     },
     /// Estimation was requested but could not produce an estimate.
     Unavailable {
         /// Reason the estimate is unavailable.
         reason: UncertaintyFailure,
     },
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> Uncertainty<T, B> {
+    /// Numerical rank of the estimated Hessian, when available.
+    pub fn rank(&self) -> Option<usize> {
+        match self {
+            Self::Estimated { covariance, .. } => Some(covariance.rows()),
+            Self::RankDeficient { rank, .. } => Some(*rank),
+            _ => None,
+        }
+    }
+
+    /// Absolute eigenvalue cutoff in external parameter coordinates, when available.
+    pub const fn eigenvalue_tolerance(&self) -> Option<T> {
+        match self {
+            Self::Estimated {
+                eigenvalue_tolerance,
+                ..
+            }
+            | Self::RankDeficient {
+                eigenvalue_tolerance,
+                ..
+            } => Some(*eigenvalue_tolerance),
+            _ => None,
+        }
+    }
 }
 
 /// Scalar- and linear-algebra-generic result of a minimization run.
@@ -191,7 +239,8 @@ pub struct MinimizationSummary<T: RealScalar = f64, B: LinearAlgebra<T> = Nalgeb
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> MinimizationSummary<T, B> {
-    /// Return the covariance in external parameter coordinates when available.
+    /// Return the full-rank covariance in external parameter coordinates when available.
+    /// Rank-deficient fits describe the resolved subspace in [`Self::uncertainty`].
     pub const fn covariance(&self) -> Option<&Matrix<T, B>> {
         match &self.uncertainty {
             Uncertainty::Estimated { covariance, .. } => Some(covariance),
@@ -199,7 +248,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MinimizationSummary<T, B> {
         }
     }
 
-    /// Return the parameter standard errors when available.
+    /// Return the parameter standard errors when a full-rank covariance is available.
     pub const fn standard_errors(&self) -> Option<&Vector<T, B>> {
         match &self.uncertainty {
             Uncertainty::Estimated {
@@ -293,6 +342,9 @@ where
         let uncertainty = match &self.uncertainty {
             Uncertainty::NotRequested => "Not requested".to_string(),
             Uncertainty::Estimated { .. } => "Estimated from final Hessian".to_string(),
+            Uncertainty::RankDeficient { rank, .. } => {
+                format!("Rank-deficient Hessian (rank {rank} of {})", self.x.len())
+            }
             Uncertainty::Unavailable { reason } => format!("Unavailable ({reason})"),
         };
         builder.push_record(["Uncertainty", &uncertainty, "", "", "", ""]);
@@ -514,6 +566,7 @@ mod tests {
             uncertainty: Uncertainty::Estimated {
                 covariance: Matrix::from_vec(2, 2, vec![0.01, 0.0, 0.0, 0.04]),
                 standard_errors: [0.1, 0.2].into(),
+                eigenvalue_tolerance: 100.0 * f64::EPSILON,
             },
             fx: 0.25,
             evals: EvalCounts::new(12, 4, 1),

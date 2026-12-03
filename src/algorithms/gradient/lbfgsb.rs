@@ -4,7 +4,7 @@ use crate::algorithms::gradient::GradientStatus;
 use crate::algorithms::line_search::StrongWolfeLineSearch;
 use crate::core::{
     Callbacks, LinearAlgebra, LinearSolve, LuSolver, Matrix, MinimizationSummary, NalgebraProvider,
-    PseudoInverse, RealScalar, Vector,
+    RealScalar, SymmetricEigen, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::transform::{check_checkpoint_transform, check_dimension};
@@ -841,7 +841,7 @@ impl<T, B, L, P, U, E>
     for LBFGSBFTerminator<T>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + LinearSolve<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone
@@ -875,7 +875,7 @@ impl<T, B, L, P, U, E>
     for LBFGSBGTerminator<T>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + LinearSolve<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone
@@ -908,7 +908,7 @@ impl<T, B, L, P, U, E>
     for LBFGSBInfNormGTerminator<T>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + LinearSolve<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone
@@ -947,7 +947,7 @@ where
 impl<T, B, L, P, U, E> Algorithm<P, GradientStatus<T, B>, U, E> for LBFGSB<T, B, L>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + LinearSolve<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone
@@ -1154,7 +1154,7 @@ where
 impl<T, B, L, P, U, E> CheckpointableAlgorithm<P, GradientStatus<T, B>, U, E> for LBFGSB<T, B, L>
 where
     T: RealScalar,
-    B: LinearAlgebra<T> + LinearSolve<T> + PseudoInverse<T>,
+    B: LinearAlgebra<T> + LinearSolve<T> + SymmetricEigen<T>,
     P: Gradient<T, B, U, E>,
     L: for<'a> LineSearch<T, B, TransformedProblem<'a, P, T, B>, U, E>
         + Clone
@@ -1482,7 +1482,13 @@ mod tests {
 
         assert!(unscaled.message.success() && scaled.message.success());
         assert!(scaled.x.sub(&unscaled.x).norm() < 1e-10);
-        assert_eq!(unscaled.covariance(), Some(&Matrix::identity(2).scale(0.5)));
+        let covariance = unscaled.covariance().unwrap();
+        for row in 0..2 {
+            for col in 0..2 {
+                let expected = if row == col { 0.5 } else { 0.0 };
+                assert!((covariance.get(row, col) - expected).abs() <= f64::EPSILON);
+            }
+        }
         assert_eq!(scaled.covariance(), unscaled.covariance());
         assert_eq!(scaled.standard_errors(), unscaled.standard_errors());
         assert_eq!(scaled.evals.h(), 1);
