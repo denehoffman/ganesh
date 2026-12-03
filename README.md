@@ -203,6 +203,11 @@ after all replacement vertices have been evaluated. A checkpoint saved at a budg
 retry the interrupted step with a fresh budget. Budget exhaustion before the starting simplex
 is ready returns an error.
 
+CMA-ES returns the best fit through the last completed generation when the evaluation budget
+runs out. Calls spent on a partial generation are counted. Simulated annealing returns its best
+fit so far and leaves the temperature at the last completed step. Both return an error if the
+initial objective evaluation exceeds the budget.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`

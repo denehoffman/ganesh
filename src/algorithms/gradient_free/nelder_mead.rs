@@ -1,6 +1,6 @@
 //! Scalar- and linear-algebra-generic Nelder-Mead optimization.
 
-use crate::algorithms::gradient_free::GradientFreeStatus;
+use crate::algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit};
 use crate::core::{
     Callbacks, EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
 };
@@ -748,13 +748,7 @@ where
         let step_message = match self.advance_simplex(&transformed, args, config, &mut status.evals)
         {
             Ok(message) => message,
-            Err(error) => {
-                let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
-                    return Err(error);
-                };
-                status.message.stop_at_evaluation_limit(limit);
-                return Ok(());
-            }
+            Err(error) => return stop_on_evaluation_limit(status, problem, error),
         };
         if self.simplex[0].fx < previous_best_fx {
             status.set_position(
