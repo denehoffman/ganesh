@@ -167,8 +167,13 @@ feasible probe is counted. `budget.attempted()` includes calls that returned an 
 required call would exceed the cap, the default behavior is to propagate `GaneshError::EvaluationLimit`.
 If the cap blocks an optional final Hessian, the fit remains available with
 `UncertaintyFailure::EvaluationLimit`.
-For custom analytic or fused callbacks, use `budget.evaluate(|| ...)` at the invocation you
-want to count. Each invocation reserves one call, even when it returns several quantities.
+
+For an objective with its own derivatives, use `budget.with_derivatives(&problem)` to preserve
+its derivative and fused callbacks. `budget.attempted()` counts each forwarded invocation once,
+including fused calls. The solver's `EvalCounts` reports the quantities requested. Work performed
+inside a forwarded callback, including default numerical derivatives, is part of that one call.
+Use `value_only` or `BoundedFiniteDifferences` for per-probe accounting. To cap work at a custom
+boundary, put `budget.evaluate(|| ...)` around the operation that should reserve one call.
 
 Differential evolution can return a fit with `StopReason::EvaluationLimit` from `process` and
 its default-callback variants. During an interrupted generation it returns the best point from
