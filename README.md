@@ -192,6 +192,11 @@ It applies a trial's radius change when the step completes, after any required g
 Hessian evaluations. Exhaustion while preparing the starting model or during a fixed-step
 `run_steps` call returns an error.
 
+Adam and conjugate gradient also return the last accepted fit with `StopReason::EvaluationLimit`
+if a step runs out of calls. Adam commits its trial point and moment updates together after the
+trial value succeeds. Conjugate gradient skips the final Hessian after a budget stop. A budget too
+small to evaluate the starting point still returns an error.
+
 Minimization results report the final point and objective value separately from optional uncertainty
 estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
 reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`

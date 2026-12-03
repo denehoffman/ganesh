@@ -443,12 +443,7 @@ where
         match self.attempt_step(&transformed, args, config, &mut status.evals) {
             Ok(true) => status.set_position(transformed.to_external(&self.x), self.f),
             Ok(false) => {}
-            Err(error) => {
-                let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
-                    return Err(error);
-                };
-                status.message.stop_at_evaluation_limit(limit);
-            }
+            Err(error) => return status.stop_on_evaluation_limit(problem, error),
         }
         Ok(())
     }

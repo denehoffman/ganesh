@@ -327,11 +327,11 @@ where
             self.direction = self.gradient.neg();
         }
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        if let Ok(LineSearchOutput {
+        let LineSearchOutput {
             alpha,
             fx,
             gradient,
-        }) = self.line_search.search_from(
+        } = match self.line_search.search_from(
             LineSearchStart {
                 x: &self.x,
                 fx: self.fx,
@@ -342,19 +342,23 @@ where
             &transformed,
             args,
             &mut status.evals,
-        )? {
-            self.x = self.x.add_scaled(&self.direction, alpha);
-            self.fx = fx;
-            let beta = self.beta(config.update, &gradient);
-            self.gradient = gradient;
-            self.direction = self.gradient.neg().add_scaled(&self.direction, beta);
-            if self.direction.dot(&self.gradient) >= T::zero() {
+        ) {
+            Ok(Ok(trial)) => trial,
+            Ok(Err(_)) => {
                 self.direction = self.gradient.neg();
+                return Ok(());
             }
-            status.set_position(transformed.to_external(&self.x), self.fx);
-        } else {
+            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+        };
+        self.x = self.x.add_scaled(&self.direction, alpha);
+        self.fx = fx;
+        let beta = self.beta(config.update, &gradient);
+        self.gradient = gradient;
+        self.direction = self.gradient.neg().add_scaled(&self.direction, beta);
+        if self.direction.dot(&self.gradient) >= T::zero() {
             self.direction = self.gradient.neg();
         }
+        status.set_position(transformed.to_external(&self.x), self.fx);
         Ok(())
     }
 

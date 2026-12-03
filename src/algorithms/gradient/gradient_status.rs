@@ -4,7 +4,7 @@ use crate::{
         Uncertainty, UncertaintyFailure, Vector,
     },
     error::GaneshError,
-    traits::{ProgressStatus, Status, StatusMessage, StatusType, StopReason},
+    traits::{CostFunction, ProgressStatus, Status, StatusMessage, StatusType, StopReason},
 };
 use std::ops::ControlFlow;
 
@@ -98,6 +98,18 @@ where
         self.message.step();
         self.x = x;
         self.fx = fx;
+    }
+
+    pub(crate) fn stop_on_evaluation_limit<U, E>(
+        &mut self,
+        problem: &impl CostFunction<T, B, U, E>,
+        error: E,
+    ) -> Result<(), E> {
+        let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
+            return Err(error);
+        };
+        self.message.stop_at_evaluation_limit(limit);
+        Ok(())
     }
 
     pub(crate) fn estimate_uncertainty<E>(
