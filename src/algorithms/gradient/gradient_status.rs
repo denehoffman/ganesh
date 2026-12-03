@@ -62,10 +62,7 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
-        if matches!(
-            self.message.status_type,
-            StatusType::Success | StatusType::Failed
-        ) {
+        if self.message.stops_minimization() {
             return ControlFlow::Break(());
         }
         if !self.fx.is_finite() {
@@ -106,6 +103,7 @@ where
     pub(crate) fn estimate_uncertainty<E>(
         &mut self,
         evaluate_hessian: impl FnOnce() -> Result<Matrix<T, B>, E>,
+        evaluation_limit: impl FnOnce(&E) -> Option<usize>,
     ) where
         B: PseudoInverse<T>,
     {
@@ -119,12 +117,22 @@ where
             };
             return;
         }
+        if self.message.stop_reason() == Some(StopReason::EvaluationLimit) {
+            self.uncertainty = Uncertainty::Unavailable {
+                reason: UncertaintyFailure::EvaluationLimit,
+            };
+            return;
+        }
         self.evals.record_h();
         match evaluate_hessian() {
             Ok(hessian) => self.set_hess(hessian),
-            Err(_) => {
+            Err(error) => {
                 self.uncertainty = Uncertainty::Unavailable {
-                    reason: UncertaintyFailure::HessianEvaluationFailed,
+                    reason: if evaluation_limit(&error).is_some() {
+                        UncertaintyFailure::EvaluationLimit
+                    } else {
+                        UncertaintyFailure::HessianEvaluationFailed
+                    },
                 };
             }
         }

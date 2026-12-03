@@ -112,6 +112,8 @@ pub enum UncertaintyFailure {
     PseudoinverseFailed,
     /// The computed covariance had the wrong shape, nonfinite entries, or negative variances.
     InvalidCovariance,
+    /// The evaluation budget prevented the final Hessian estimate.
+    EvaluationLimit,
 }
 
 impl Display for UncertaintyFailure {
@@ -122,6 +124,7 @@ impl Display for UncertaintyFailure {
             Self::InvalidHessian => "invalid final Hessian",
             Self::PseudoinverseFailed => "Hessian pseudoinverse failed",
             Self::InvalidCovariance => "invalid covariance",
+            Self::EvaluationLimit => "evaluation budget exhausted",
         })
     }
 }

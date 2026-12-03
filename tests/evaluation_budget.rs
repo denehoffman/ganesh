@@ -2,13 +2,19 @@ use std::{cell::Cell, convert::Infallible, thread};
 
 use ganesh::{
     algorithms::{
-        gradient::{LBFGSBConfig, LBFGSBErrorMode, LBFGSB},
+        gradient::{GradientStatus, LBFGSBConfig, LBFGSBErrorMode, LBFGSB},
         gradient_free::{DifferentialEvolution, DifferentialEvolutionConfig},
         mcmc::{AIESConfig, AIESInit, AIES},
     },
-    core::{Callbacks, EvaluationBudget, MaxSteps, Uncertainty, UncertaintyFailure},
+    core::{
+        BudgetedObjective, Callbacks, EvalCounts, EvaluationBudget, MaxSteps, Uncertainty,
+        UncertaintyFailure,
+    },
     error::GaneshError,
-    traits::{Algorithm, BoundedFiniteDifferences, CostFunction, Gradient, LogDensity, StopReason},
+    traits::{
+        Algorithm, BoundedFiniteDifferences, CheckpointableAlgorithm, CostFunction, Gradient,
+        LogDensity, StopReason,
+    },
     NalgebraProvider, Vector,
 };
 
@@ -168,6 +174,78 @@ fn bounded_finite_differences_charge_each_probe_to_the_same_budget() {
 }
 
 #[test]
+fn lbfgsb_returns_the_accepted_point_when_a_line_search_exceeds_the_budget() {
+    let budget = EvaluationBudget::new(7);
+    let problem = CountedQuadratic::default();
+    let fit = LBFGSB::<f64>::default()
+        .process(
+            &budget.value_only(&problem),
+            &(),
+            [2.0],
+            LBFGSBConfig::default().with_max_step(0.125).unwrap(),
+            Callbacks::empty().with_terminator(MaxSteps(2)),
+        )
+        .unwrap();
+
+    approx::assert_relative_eq!(fit.x.get(0), 1.5, epsilon = 1e-9);
+    approx::assert_relative_eq!(fit.fx, 2.25, epsilon = 1e-9);
+    assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+    assert_eq!(fit.message.completed_steps(), Some(1));
+    assert_eq!(fit.evals, EvalCounts::new(3, 3, 0));
+    assert!(matches!(
+        fit.uncertainty,
+        Uncertainty::Unavailable {
+            reason: UncertaintyFailure::EvaluationLimit
+        }
+    ));
+    assert_eq!(problem.0.get(), 7);
+    assert_eq!(budget.attempted(), 7);
+}
+
+#[test]
+fn lbfgsb_can_resume_a_budget_stopped_checkpoint_with_a_fresh_budget() {
+    let init = [2.0].into();
+    let config = LBFGSBConfig::default().with_max_step(0.125).unwrap();
+    let problem = CountedQuadratic::default();
+    let first_budget = EvaluationBudget::new(7);
+    let first = first_budget.value_only(&problem);
+    let mut solver = LBFGSB::<f64>::default();
+    let mut status = GradientStatus::default();
+    solver
+        .initialize(&first, &mut status, &(), &init, &config)
+        .unwrap();
+    solver.step(0, &first, &mut status, &(), &config).unwrap();
+    solver.step(1, &first, &mut status, &(), &config).unwrap();
+    assert_eq!(
+        status.message.stop_reason(),
+        Some(StopReason::EvaluationLimit)
+    );
+    let checkpoint = CheckpointableAlgorithm::<
+        BudgetedObjective<'_, CountedQuadratic>,
+        _,
+        (),
+        GaneshError,
+    >::checkpoint(&solver, &status, 1);
+
+    let next_budget = EvaluationBudget::new(4);
+    let fit = LBFGSB::<f64>::default()
+        .process_from_checkpoint(
+            &next_budget.value_only(&problem),
+            &(),
+            init,
+            config,
+            &checkpoint,
+            Callbacks::empty().with_terminator(MaxSteps(3)),
+        )
+        .unwrap();
+    assert!(fit.fx < checkpoint.fx);
+    assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+    assert_eq!(fit.message.completed_steps(), Some(2));
+    assert_eq!(next_budget.attempted(), 4);
+    assert_eq!(problem.0.get(), 11);
+}
+
+#[test]
 fn exhausting_the_budget_during_optional_uncertainty_preserves_the_fit() {
     let budget = EvaluationBudget::new(3);
     let problem = CountedQuadratic::default();
@@ -181,10 +259,11 @@ fn exhausting_the_budget_during_optional_uncertainty_preserves_the_fit() {
         )
         .unwrap();
     assert_eq!(fit.fx, 1.0);
+    assert_eq!(fit.message.stop_reason(), Some(StopReason::StepLimit));
     assert!(matches!(
         fit.uncertainty,
         Uncertainty::Unavailable {
-            reason: UncertaintyFailure::HessianEvaluationFailed
+            reason: UncertaintyFailure::EvaluationLimit
         }
     ));
     assert_eq!(problem.0.get(), 3);

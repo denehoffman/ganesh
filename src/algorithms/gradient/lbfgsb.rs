@@ -1032,11 +1032,11 @@ where
                 &transformed,
                 args,
                 &mut status.evals,
-            )? {
-                Ok(output) => break (direction, output),
+            ) {
+                Ok(Ok(output)) => break (direction, output),
                 // Retry once, with an identity Hessian model at the current iterate.
-                Err(_) if !self.s_history.is_empty() => self.reset_history(),
-                Err(_) => {
+                Ok(Err(_)) if !self.s_history.is_empty() => self.reset_history(),
+                Ok(Err(_)) => {
                     let projected = self.projected_gradient(bounds);
                     if (0..projected.len()).all(|index| projected.get(index) == T::zero()) {
                         status
@@ -1046,6 +1046,13 @@ where
                         status.message.fail_with_message("LINE SEARCH FAILED");
                         status.message.set_stop_reason(StopReason::NumericalFailure);
                     }
+                    return Ok(());
+                }
+                Err(error) => {
+                    let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
+                        return Err(error);
+                    };
+                    status.message.stop_at_evaluation_limit(limit);
                     return Ok(());
                 }
             }
@@ -1091,13 +1098,16 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         if config.error_mode == LBFGSBErrorMode::ExactHessian {
-            status.estimate_uncertainty(|| {
-                let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-                let external = transformed.to_external(&self.x);
-                problem
-                    .gradient_with_hessian(&external, args)
-                    .map(|(_, hessian)| hessian)
-            });
+            status.estimate_uncertainty(
+                || {
+                    let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+                    let external = transformed.to_external(&self.x);
+                    problem
+                        .gradient_with_hessian(&external, args)
+                        .map(|(_, hessian)| hessian)
+                },
+                |error| problem.exhausted_evaluation_limit(error),
+            );
         }
         Ok(())
     }
@@ -1183,7 +1193,11 @@ where
             self.update_compact_matrices();
         }
         self.line_search = config.line_search.clone();
-        Ok((checkpoint.status.clone(), checkpoint.next_step))
+        let mut status = checkpoint.status.clone();
+        if status.message.stop_reason() == Some(StopReason::EvaluationLimit) {
+            status.message.clear_run_stop();
+        }
+        Ok((status, checkpoint.next_step))
     }
 }
 

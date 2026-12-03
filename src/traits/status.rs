@@ -245,6 +245,16 @@ impl StatusMessage {
         self.stop_reason = Some(reason);
     }
 
+    pub(crate) const fn stops_minimization(&self) -> bool {
+        matches!(self.status_type, StatusType::Success | StatusType::Failed)
+            || matches!(self.stop_reason, Some(StopReason::EvaluationLimit))
+    }
+
+    pub(crate) fn stop_at_evaluation_limit(&mut self, limit: usize) {
+        self.custom(format!("Evaluation budget exhausted ({limit} calls)"));
+        self.set_stop_reason(StopReason::EvaluationLimit);
+    }
+
     pub(crate) const fn clear_run_stop(&mut self) {
         self.stop_reason = None;
         self.completed_steps = None;

@@ -371,7 +371,7 @@ where
         status.evals.record_many_f(self.population.len());
         status.initialize(transformed.to_external(&self.best.x), self.best.fx);
         if let Some(limit) = exhausted_limit {
-            status.stop_at_evaluation_limit(limit);
+            status.message.stop_at_evaluation_limit(limit);
         }
         Ok(())
     }
@@ -389,7 +389,7 @@ where
             let Some(limit) = transformed.exhausted_evaluation_limit(&error) else {
                 return Err(error);
             };
-            status.stop_at_evaluation_limit(limit);
+            status.message.stop_at_evaluation_limit(limit);
             return Ok(());
         }
         status.set_position(transformed.to_external(&self.best.x), self.best.fx);
