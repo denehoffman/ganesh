@@ -38,8 +38,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Preserve the last accepted trust-region fit when a trial exceeds the evaluation budget (§3.2, `a16b6d8`).
 - [x] Preserve the last accepted Adam and conjugate-gradient fits when a step exceeds its evaluation budget (§3.2, `f5230a5`).
 - [x] Preserve the last completed Nelder–Mead simplex when a step exceeds its evaluation budget (§3.2, `2b9c63c`).
-- [x] Preserve the last completed CMA-ES generation and simulated annealing fit on evaluation-budget stops (§3.2).
-- [ ] Extend partial results to other solvers (§3.2).
+- [x] Preserve the last completed CMA-ES generation and simulated annealing fit on evaluation-budget stops (§3.2, `07f7dc2`).
+- [x] Preserve the last completed particle-swarm sweep and return finite initial fits on evaluation-budget stops (§3.2).
+- [ ] Preserve completed AIES and ESS draws on evaluation-budget stops (§3.2).
 - [ ] Add rank and identifiability to uncertainty reporting and exercise a downstream laddu migration (§3.3, §9.4).
 - [ ] Share common minimization summary construction and line-search probe handling (§3.6–7).
 - [ ] Simplify observer snapshots, parameter validation, and closure-based objectives (§3.5, §3.9–10).
@@ -191,6 +192,7 @@ Numerical refactors should have three baselines. Measure a cheap objective where
 | 14 | **Numerical gradients probe outside native bounds** | 4 | 3 | **Reproduced.** Starting L-BFGS-B at `0` with bounds `[0,1]` and the default numerical gradient calls a feasible-only objective at a negative point during initialization. The feasible optimum is at `0`. Provide the box to the numerical differentiation path and use one-sided probes where required. Preserve analytic gradient and fused callback behavior. [Native initialization](../src/algorithms/gradient/lbfgsb.rs#L906-L931) · [Default gradient](../src/traits/numeric_problem.rs#L35-L61) |
 | 15 | **A rectangular transform chain computes the wrong component Hessian** | 5 | 2 | **Reproduced.** Composing `u ↦ (u, u²)` with a scale of three on the second output returns Hessian zero for `3u²`. Differentiating the Jacobian gives six. The chain loops over the internal input dimension when it needs the intermediate dimension. Add rectangular expansion and reduction cases, specify dimension contracts, and audit intermediate-coordinate access and bounds layout. [Chain rule implementation](../src/traits/transform.rs#L158-L182) |
 | 16 | **The transformed objective wrapper bypasses fused second-order callbacks** | 5 | 2 | **Reproduced.** A direct fused value/gradient/Hessian call invoked one user callback. Through `TransformedProblem` with the identity path, it made four separate invocations and zero fused calls. The wrapper inherits the default combined methods, and its separate Hessian call requests gradient/Hessian again. Forward both combined methods explicitly, preserve the chain rule and counters, and verify transformed and identity paths through trust region. [Wrapper implementation](../src/traits/transform.rs#L790-L828) · [Default combined methods](../src/traits/numeric_problem.rs#L95-L126) |
+| 17 | **The asynchronous particle swarm uses a fixed social-best snapshot** | 3 | 3 | **Source finding.** Both modes compute each social target from the swarm at the start of the sweep. The asynchronous mode scales random attraction by `0.1`. Decide how to expose true incremental social updates while preserving the existing seeded behavior for callers who rely on it. [Particle swarm step](../src/algorithms/particles/pso.rs#L455) |
 
 ## 9. SDME-driven opportunities for ganesh
 
