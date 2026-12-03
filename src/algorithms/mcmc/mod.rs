@@ -12,6 +12,13 @@
 //! [log absolute Jacobian determinant](crate::traits::Transform::log_abs_det_jacobian)
 //! for bounds, scaling, identity maps, or a chain of supported maps. In all cases, each
 //! initial walker needs finite coordinates and a finite log density in the sampling chart.
+//!
+//! You can cap log-density calls by wrapping the density with
+//! [`EvaluationBudget::value_only`](crate::core::EvaluationBudget::value_only). If the limit
+//! interrupts a sweep, AIES and ESS return the draws retained through the last completed sweep
+//! with [`crate::traits::StopReason::EvaluationLimit`]. Calls made during the interrupted sweep
+//! still count. If the budget runs out while evaluating the starting ensemble, the run returns
+//! an error.
 
 use crate::core::{LinearAlgebra, RandomScalar, Vector};
 use crate::traits::{Algorithm, Terminator};

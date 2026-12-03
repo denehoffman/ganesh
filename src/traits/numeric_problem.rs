@@ -153,6 +153,13 @@ pub trait ScalarLogDensity<
     /// # Errors
     /// Returns an error when density evaluation fails.
     fn log_density(&self, x: &Vector<T, B>, args: &U) -> Result<T, E>;
+
+    /// The evaluation limit that caused this error, if the budget ran out.
+    ///
+    /// A sampler can use this to return completed draws when a sweep is interrupted.
+    fn exhausted_log_density_limit(&self, _error: &E) -> Option<usize> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -635,22 +635,22 @@ where
         }
     }
 
-    fn positive_uniform(&mut self) -> T {
-        let mut value = T::random_unit(&mut self.rng);
+    fn positive_uniform(rng: &mut Rng) -> T {
+        let mut value = T::random_unit(rng);
         while value <= T::zero() {
-            value = T::random_unit(&mut self.rng);
+            value = T::random_unit(rng);
         }
         value
     }
 
-    fn choose_move(&mut self, moves: &[(ESSMove<T>, T)]) -> ESSMove<T> {
+    fn choose_move(moves: &[(ESSMove<T>, T)], rng: &mut Rng) -> ESSMove<T> {
         if moves.is_empty() {
             return ESSMove::Differential;
         }
         let total = moves
             .iter()
             .fold(T::zero(), |sum, (_, weight)| sum + *weight);
-        let mut draw = T::random_unit(&mut self.rng) * total;
+        let mut draw = T::random_unit(rng) * total;
         for (proposal, weight) in moves {
             if draw < *weight {
                 return *proposal;
@@ -712,7 +712,8 @@ where
         // an exhausted shrink search can still discard the whole sweep.
         let mut walkers = status.walkers.clone();
         let mut log_density = status.log_density.clone();
-        let selected_move = self.choose_move(&config.moves);
+        let mut rng = self.rng.clone();
+        let selected_move = Self::choose_move(&config.moves, &mut rng);
         let mixture_components = match selected_move {
             ESSMove::Global { components, .. } if (2..walkers.len()).contains(&components) => {
                 Some(components)
@@ -722,9 +723,7 @@ where
         let minimum_complement = mixture_components.unwrap_or(2);
         let mut expansion_steps = 0usize;
         let mut contraction_steps = 0usize;
-        for (active, complement) in
-            ensemble_groups(walkers.len(), minimum_complement, &mut self.rng)
-        {
+        for (active, complement) in ensemble_groups(walkers.len(), minimum_complement, &mut rng) {
             let global_model = mixture_components.and_then(|components| {
                 let rows = complement.len();
                 let columns = walkers[0].len();
@@ -734,7 +733,7 @@ where
                     .flat_map(|walker| (0..walker.len()).map(|index| walker.get(index).to_f64()))
                     .collect::<Option<Vec<_>>>()?;
                 let data = nalgebra::DMatrix::from_row_slice(rows, columns, &values);
-                dpgm::fit(components, &data, &mut self.rng)
+                dpgm::fit(components, &data, &mut rng)
             });
             let deviations = OnceCell::new();
             'walkers: for walker_index in active {
@@ -751,17 +750,17 @@ where
                 };
                 let direction = match selected_move {
                     ESSMove::Differential => {
-                        let first_position = self.rng.usize(0..complement.len());
-                        let mut second_position = self.rng.usize(0..complement.len());
+                        let first_position = rng.usize(0..complement.len());
+                        let mut second_position = rng.usize(0..complement.len());
                         while second_position == first_position {
-                            second_position = self.rng.usize(0..complement.len());
+                            second_position = rng.usize(0..complement.len());
                         }
                         walkers[complement[first_position]]
                             .sub(&walkers[complement[second_position]])
                             .scale(self.direction_scale)
                     }
                     ESSMove::Gaussian => {
-                        gaussian_direction(&mut self.rng, T::literal(2.0) * self.direction_scale)
+                        gaussian_direction(&mut rng, T::literal(2.0) * self.direction_scale)
                     }
                     ESSMove::Global {
                         scale,
@@ -769,13 +768,13 @@ where
                         components: _,
                     } => {
                         if let Some(model) = &global_model {
-                            let first = model.labels[self.rng.usize(0..model.labels.len())];
-                            let second = model.labels[self.rng.usize(0..model.labels.len())];
+                            let first = model.labels[rng.usize(0..model.labels.len())];
+                            let second = model.labels[rng.usize(0..model.labels.len())];
                             let sampled = if first == second {
                                 dpgm::sample(
                                     &model.means[first],
                                     &model.covariances[first],
-                                    &mut self.rng,
+                                    &mut rng,
                                 )
                                 .map(|sample| {
                                     sample * (T::literal(2.0) * scale).to_f64().unwrap_or(2.0)
@@ -785,19 +784,19 @@ where
                                 let first_sample = dpgm::sample(
                                     &model.means[first],
                                     &model.covariances[first].scale(rescale),
-                                    &mut self.rng,
+                                    &mut rng,
                                 );
                                 let second_sample = dpgm::sample(
                                     &model.means[second],
                                     &model.covariances[second].scale(rescale),
-                                    &mut self.rng,
+                                    &mut rng,
                                 );
                                 first_sample
                                     .zip(second_sample)
                                     .map(|(left, right)| (left - right) * 2.0)
                             };
                             sampled.map_or_else(
-                                || gaussian_direction(&mut self.rng, T::literal(2.0) * scale),
+                                || gaussian_direction(&mut rng, T::literal(2.0) * scale),
                                 |sample| {
                                     Vector::from_vec(
                                         sample.iter().map(|value| T::literal(*value)).collect(),
@@ -805,19 +804,21 @@ where
                                 },
                             )
                         } else {
-                            gaussian_direction(&mut self.rng, T::literal(2.0) * scale)
+                            gaussian_direction(&mut rng, T::literal(2.0) * scale)
                         }
                     }
                 };
-                let slice_level = log_density[walker_index] + self.positive_uniform().ln();
-                let offset = T::random_unit(&mut self.rng);
+                let slice_level = log_density[walker_index] + Self::positive_uniform(&mut rng).ln();
+                let offset = T::random_unit(&mut rng);
                 let mut left = -offset * config.bracket_width;
                 let mut right = left + config.bracket_width;
                 let mut walker_expansions = 0;
                 while walker_expansions < config.max_shrink_steps {
                     let proposal = walker.add_scaled(&direction, left);
-                    let density = transformed.log_density(&proposal, args)?;
-                    status.evals.record_f();
+                    let Some(density) = status.evaluate_proposal(&transformed, &proposal, args)?
+                    else {
+                        return Ok(());
+                    };
                     if density <= slice_level {
                         break;
                     }
@@ -826,8 +827,10 @@ where
                 }
                 while walker_expansions < config.max_shrink_steps {
                     let proposal = walker.add_scaled(&direction, right);
-                    let density = transformed.log_density(&proposal, args)?;
-                    status.evals.record_f();
+                    let Some(density) = status.evaluate_proposal(&transformed, &proposal, args)?
+                    else {
+                        return Ok(());
+                    };
                     if density <= slice_level {
                         break;
                     }
@@ -836,10 +839,13 @@ where
                 }
                 expansion_steps += walker_expansions;
                 for _ in 0..config.max_shrink_steps {
-                    let coordinate = left + (right - left) * T::random_unit(&mut self.rng);
+                    let coordinate = left + (right - left) * T::random_unit(&mut rng);
                     let proposal = walker.add_scaled(&direction, coordinate);
-                    let proposal_log_density = transformed.log_density(&proposal, args)?;
-                    status.evals.record_f();
+                    let Some(proposal_log_density) =
+                        status.evaluate_proposal(&transformed, &proposal, args)?
+                    else {
+                        return Ok(());
+                    };
                     if proposal_log_density > slice_level {
                         walkers[walker_index] = proposal;
                         log_density[walker_index] = proposal_log_density;
@@ -856,11 +862,13 @@ where
                     .message
                     .fail_with_message("ESS slice shrink limit reached");
                 status.message.set_stop_reason(StopReason::SliceShrinkLimit);
+                self.rng = rng;
                 return Ok(());
             }
         }
         status.walkers = walkers;
         status.log_density = log_density;
+        self.rng = rng;
         if current_step <= config.adaptive_steps {
             let total = expansion_steps + contraction_steps;
             if total > 0 {
@@ -920,6 +928,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::EvaluationBudget;
     use crate::traits::StatusType;
     use std::convert::Infallible;
 
@@ -946,6 +955,44 @@ mod tests {
                 .any(|(center, radius)| (x - center).abs() < *radius);
             Ok(if inside { 0.0 } else { f64::NEG_INFINITY })
         }
+    }
+
+    #[test]
+    fn budget_stop_discards_accepted_moves_and_preserves_adaptation() {
+        let init = ESSInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
+        let config = ESSConfig::default()
+            .with_adaptive_steps(5)
+            .with_max_shrink_steps(1)
+            .unwrap();
+        let mut sampler = ESS::<f64>::new(Some(42));
+        let mut status = EnsembleStatus::default();
+        // The first walker completes its slice search after two calls on this target.
+        // The budget allows the second walker to expand its bracket, then blocks its proposal.
+        let budget = EvaluationBudget::new(6);
+        let density = UniformPockets([(0.0, 100.0); 3]);
+        let problem = budget.value_only(&density);
+        sampler
+            .initialize(&problem, &mut status, &(), &init, &config)
+            .unwrap();
+        let initial = status.clone();
+        let initial_rng = sampler.rng.clone();
+
+        sampler
+            .step(0, &problem, &mut status, &(), &config)
+            .unwrap();
+
+        assert_eq!(
+            status.message.stop_reason(),
+            Some(StopReason::EvaluationLimit)
+        );
+        assert_eq!(status.evals.f(), 6);
+        assert_eq!(budget.attempted(), 6);
+        assert_eq!(status.walkers, initial.walkers);
+        assert_eq!(status.log_density, initial.log_density);
+        assert_eq!(status.chain, initial.chain);
+        assert_eq!(status.chain_steps, 0);
+        assert_eq!(sampler.direction_scale, 1.0);
+        assert_eq!(sampler.rng, initial_rng);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::{
 /// quantities requested by the solver.
 ///
 /// When a call would exceed the limit, the adapter returns [`GaneshError::EvaluationLimit`].
-/// Each solver's documentation explains when it can return a partial fit with
+/// Each algorithm's documentation explains when it can return a partial result with
 /// [`crate::traits::StopReason::EvaluationLimit`] in that situation.
 #[derive(Debug)]
 pub struct EvaluationBudget {
@@ -138,6 +138,10 @@ where
 {
     fn log_density(&self, x: &Vector<T, B>, args: &U) -> GaneshResult<T, E> {
         self.invoke(|problem| problem.log_density(x, args))
+    }
+
+    fn exhausted_log_density_limit(&self, error: &GaneshError<E>) -> Option<usize> {
+        error.exhausted_evaluation_limit(|error| self.problem.exhausted_log_density_limit(error))
     }
 }
 

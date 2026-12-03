@@ -12,7 +12,7 @@ use ganesh::{
         },
         gradient_free::{DifferentialEvolution, DifferentialEvolutionConfig},
         line_search::BacktrackingLineSearch,
-        mcmc::{AIESConfig, AIESInit, AIES},
+        mcmc::{AIESConfig, AIESInit, ChainStorageMode, ESSConfig, ESSInit, AIES, ESS},
     },
     core::{
         BudgetedObjective, Callbacks, EvalCounts, EvaluationBudget, MaxSteps, Uncertainty,
@@ -453,6 +453,95 @@ fn sampler_checks_the_limit_inside_ensemble_initialization() {
     ));
     assert_eq!(problem.0.get(), 2);
     assert_eq!(budget.attempted(), 2);
+}
+
+#[test]
+fn aies_returns_sampled_draws_through_the_last_completed_sweep() {
+    let problem = CountedQuadratic::default();
+    let init = || AIESInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
+    let config = || {
+        AIESConfig::default().with_chain_storage(ChainStorageMode::Sampled {
+            keep_every: 2,
+            max_samples: Some(2),
+        })
+    };
+    let seed = Some(42);
+    let complete = AIES::<f64>::new(seed)
+        .process(
+            &problem,
+            &(),
+            init(),
+            config(),
+            Callbacks::empty().with_terminator(MaxSteps(2)),
+        )
+        .unwrap();
+    let budget = EvaluationBudget::new(10);
+    let result = AIES::<f64>::new(seed)
+        .process(
+            &budget.value_only(&problem),
+            &(),
+            init(),
+            config(),
+            Callbacks::empty().with_terminator(MaxSteps(3)),
+        )
+        .unwrap();
+
+    assert_eq!(
+        result.message.stop_reason(),
+        Some(StopReason::EvaluationLimit)
+    );
+    assert_eq!(result.message.completed_steps(), Some(2));
+    assert_eq!(result.dimension, (3, 2, 1));
+    assert_eq!(result.chain, complete.chain);
+    assert_eq!(result.evals.f(), 10);
+    assert_eq!(budget.attempted(), 10);
+}
+
+#[test]
+fn ess_returns_rolling_draws_through_the_last_completed_sweep() {
+    let problem = CountedQuadratic::default();
+    let init = || ESSInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
+    let config = || {
+        ESSConfig::default()
+            .with_chain_storage(ChainStorageMode::Rolling { window: 1 })
+            .with_transform(ScaleTransform::from_parameter_scales([2.0]).unwrap())
+    };
+    let seed = Some(42);
+    let complete = ESS::<f64>::new(seed)
+        .process(
+            &problem,
+            &(),
+            init(),
+            config(),
+            Callbacks::empty().with_terminator(MaxSteps(2)),
+        )
+        .unwrap();
+    assert_eq!(complete.message.stop_reason(), Some(StopReason::StepLimit));
+
+    let limit = complete.evals.f() + 1;
+    let budget = EvaluationBudget::new(limit);
+    let outer_budget = EvaluationBudget::new(limit + 2);
+    let density = budget.value_only(&problem);
+    let result = ESS::<f64>::new(seed)
+        .process(
+            &outer_budget.value_only(&density),
+            &(),
+            init(),
+            config(),
+            Callbacks::empty().with_terminator(MaxSteps(3)),
+        )
+        .unwrap();
+
+    assert_eq!(
+        result.message.stop_reason(),
+        Some(StopReason::EvaluationLimit)
+    );
+    assert_eq!(result.message.completed_steps(), Some(2));
+    assert_eq!(result.dimension, (3, 1, 1));
+    assert_eq!(result.chain, complete.chain);
+    assert_eq!(result.evals.f(), limit);
+    assert_eq!(budget.attempted(), limit);
+    assert_eq!(outer_budget.attempted(), limit + 1);
 }
 
 #[test]
