@@ -8,6 +8,13 @@
   "group-pull-request-title-pattern": "chore${scope}: release${component} ${version}",
   "plugins": [{ "type": "sentence-case" }],
   "packages": {
-    ".": {}
+    ".": {
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "CITATION.cff"
+        }
+      ]
+    }
   }
 }

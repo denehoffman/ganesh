@@ -188,6 +188,12 @@ where
 }
 
 /// Trust-region optimizer.
+///
+/// The solver updates the radius once a trial's required evaluations finish. If an
+/// [evaluation budget](crate::core::EvaluationBudget) interrupts that trial,
+/// [`Algorithm::process`] returns the last accepted fit with
+/// [`crate::traits::StopReason::EvaluationLimit`]. The budget error propagates during
+/// initialization and when you use [`Self::run_steps`].
 #[derive(Clone, Debug)]
 pub struct TrustRegion<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     x: Vector<T, B>,

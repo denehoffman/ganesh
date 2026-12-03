@@ -96,6 +96,10 @@ pub trait Algorithm<P, S: Status, U = (), E = Infallible>: Send + Sync {
     /// the first step. At each valid boundary, it checks solver termination before callbacks.
     /// After termination it runs [`Algorithm::postprocessing`] and [`Algorithm::summarize`].
     ///
+    /// Built-in local and population-based minimizers validate starting geometry before calling
+    /// the objective, so an incompatible starting point is reported as
+    /// [`StopReason::InvalidInitialization`].
+    ///
     /// # Errors
     ///
     /// Propagates errors returned by initialization, steps, postprocessing, or summarization.

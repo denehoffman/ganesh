@@ -170,6 +170,11 @@ where
 }
 
 /// Scalar- and linear-algebra-generic Adam optimizer.
+///
+/// Adam updates the point and moments together after evaluating the trial value, so a step
+/// interrupted by an [evaluation budget](crate::core::EvaluationBudget) returns the last accepted
+/// fit with [`crate::traits::StopReason::EvaluationLimit`]. If the budget runs out during
+/// initialization, the run returns an error.
 #[derive(Clone, Debug)]
 pub struct Adam<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     x: Vector<T, B>,

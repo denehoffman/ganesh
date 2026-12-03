@@ -21,8 +21,8 @@ mod dpgm {
     //! Code is taken almost verbatim (converting numpy to nalgebra) from
     //! <https://github.com/scikit-learn/scikit-learn/blob/main/sklearn/mixture/_bayesian_mixture.py#L74>
     //! with some modifications to only use the "full"" covariance mode, the "kmeans" initialization
-    //! method, and the "`dirichlet_process`" weight concentration prior. See the readme/crate
-    //! documentation for the proper citation.
+    //! method, and the "`dirichlet_process`" weight concentration prior. See the [`super::ESS`]
+    //! documentation for the citation.
     use fastrand::Rng;
     use logsumexp::LogSumExp;
     use nalgebra::{Cholesky, DMatrix, DVector};
@@ -610,6 +610,10 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> ESSInit<T, B> {
 /// Each group constructs directions from its current complementary walkers.
 /// For full-dimensional sampling with differential or Gaussian moves, the initial
 /// walkers must affinely span the sampling space.
+///
+/// See [Karamanis and Beutler (2020), *Ensemble slice sampling*](https://arxiv.org/abs/2002.06212).
+/// The global move uses mixture-model code adapted from scikit-learn, described by
+/// [Pedregosa et al. (2011), *Scikit-learn: Machine Learning in Python*](https://jmlr.org/papers/v12/pedregosa11a.html).
 #[derive(Clone, Debug)]
 pub struct ESS<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

@@ -355,9 +355,15 @@ pub struct CertifiedCheckpoint {
 
 /// A certified minimizer for finite parameter boxes.
 ///
-/// Use [`Algorithm::process`] with a [`CertifiedConfig`] and `()` as the initial state.
-/// Each completed step processes one domain. The value enclosure and the best sampled point
-/// describe the same objective but can have different upper bounds.
+/// You can run the minimizer with [`Algorithm::process`] by passing a [`CertifiedConfig`] and
+/// `()` as the initial state. Each step processes one domain, so [`MaxSteps`] limits the number
+/// of domains processed, while [`CertifiedConfig::with_max_evaluations`] limits enclosure calls
+/// for the run.
+///
+/// The enclosure of the global minimum and the enclosure at the best sampled point can have
+/// different upper bounds. [`StopReason::Converged`] certifies the requested absolute gap in
+/// objective units, while a budget stop or [`StopReason::SearchExhausted`] may leave a wider
+/// enclosure.
 #[derive(Debug, Default)]
 pub struct CertifiedMinimizer {
     search: Option<Arc<SearchState>>,
@@ -365,9 +371,11 @@ pub struct CertifiedMinimizer {
 }
 
 impl CertifiedMinimizer {
-    /// Save the current frontier, counters, and bounds for [`CheckpointableAlgorithm::process_from_checkpoint`].
-    /// This works after a budget stop or an objective error. Resuming reuses completed work and
-    /// retries any interrupted box. Use the same objective and user data to keep the proof valid.
+    /// The checkpoint captures the current frontier, counters, and bounds, even if the run
+    /// ended with a budget stop or an objective error. When you resume with
+    /// [`CheckpointableAlgorithm::process_from_checkpoint`], the solver reuses completed work
+    /// and retries any interrupted box. The proof remains valid when the objective and user data
+    /// are the same as in the original run.
     ///
     /// # Errors
     /// Returns a configuration error if no search has been initialized.

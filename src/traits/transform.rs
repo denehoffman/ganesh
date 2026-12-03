@@ -36,6 +36,10 @@ pub(crate) fn check_checkpoint_transform<T: RealScalar, B: LinearAlgebra<T>>(
 }
 
 /// A differentiable coordinate transform used by linear-algebra-generic algorithms.
+///
+/// Transformed solvers work in internal coordinates, then convert to external coordinates for
+/// user callbacks and results. You can compose maps in application order with [`Self::then`]
+/// and use [`Self::try_to_internal`] or [`Self::try_to_external`] for checked conversions.
 pub trait Transform<T, B>: Send + Sync
 where
     T: RealScalar,
@@ -315,7 +319,15 @@ where
 /// Component-wise periodic coordinate transform for optimization.
 ///
 /// Periodic coordinates are represented internally on the real line and canonically wrapped into
-/// half-open external intervals. This repeated lift is not a proper target for MCMC sampling.
+/// half-open external intervals. For an interval [a, b), the map is
+///
+/// ~~~math
+/// x_\text{ext} = a + ((x_\text{int} - a) \bmod (b - a)).
+/// ~~~
+///
+/// The Jacobian is the identity and the component Hessians are zero away from the seam. The
+/// objective's values and derivatives must agree across the seam. The repeated lift creates
+/// an improper internal target for MCMC, so ensemble samplers reject this transform.
 #[derive(Clone, Debug)]
 pub struct PeriodicTransform<T = f64, B = NalgebraProvider>
 where
@@ -504,6 +516,23 @@ impl<T: RealScalar> ScalarBound<T> {
 }
 
 /// Smooth linear-algebra-generic box-bounds transform.
+///
+/// The transform maps unbounded internal coordinates to external coordinates with finite lower
+/// bounds, upper bounds, or both. For an internal coordinate z and external coordinate x,
+/// the maps are
+///
+/// ~~~math
+/// x =
+/// \begin{cases}
+/// \ell + \sqrt{1+z^2} + z & \text{lower bound } \ell,\\
+/// h - \sqrt{1+z^2} + z & \text{upper bound } h,\\
+/// c + w z / \sqrt{1+z^2} & \text{both bounds, } c=(\ell+h)/2,\ w=(h-\ell)/2.
+/// \end{cases}
+/// ~~~
+///
+/// The transform supplies first and second derivatives and a log absolute Jacobian determinant
+/// for sampling. [L-BFGS-B](crate::algorithms::gradient::LBFGSB) can enforce bounds directly
+/// with [its native box configuration](crate::algorithms::gradient::LBFGSBConfig::with_bounds).
 #[derive(Clone, Debug)]
 pub struct Bounds<T = f64, B = NalgebraProvider>
 where

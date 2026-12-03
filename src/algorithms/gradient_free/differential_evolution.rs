@@ -143,6 +143,13 @@ struct Candidate<T: RealScalar, B: LinearAlgebra<T>> {
 ///
 /// Nonfinite objective values are inadmissible. A run stops after initialization if the
 /// entire initial population has nonfinite values.
+///
+/// If an [evaluation budget](crate::core::EvaluationBudget) interrupts a generation,
+/// [`Algorithm::process`] returns the best fit from the last completed generation with
+/// [`crate::traits::StopReason::EvaluationLimit`] and includes the calls made during the
+/// interrupted generation. When the budget runs out during initialization, the run can return
+/// a fit if it has already evaluated a finite candidate, and returns the budget error otherwise.
+/// If you use [`Self::run_steps`], budget errors always propagate.
 #[derive(Clone, Debug)]
 pub struct DifferentialEvolution<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

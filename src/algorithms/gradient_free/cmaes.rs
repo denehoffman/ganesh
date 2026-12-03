@@ -184,6 +184,11 @@ impl<T: RandomScalar> Default for CMAESTolXTerminator<T> {
 }
 
 /// Scalar- and linear-algebra-generic covariance-matrix adaptation evolution strategy.
+///
+/// If the [evaluation budget](crate::core::EvaluationBudget) runs out partway through a
+/// generation, CMA-ES returns the best fit through the last completed generation with
+/// [`StopReason::EvaluationLimit`], while still counting the calls made in the interrupted
+/// generation. The run returns an error if the budget blocks the initial evaluation.
 #[derive(Clone, Debug)]
 pub struct CMAES<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

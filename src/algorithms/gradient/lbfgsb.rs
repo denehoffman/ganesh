@@ -408,6 +408,12 @@ impl<T: RealScalar, B: LinearAlgebra<T>> HistoryProducts<T, B> {
 }
 
 /// Scalar- and linear-algebra-generic limited-memory BFGS optimizer with native box projection.
+///
+/// If a line search runs out of its [evaluation budget](crate::core::EvaluationBudget), the
+/// solver returns the last accepted fit with [`StopReason::EvaluationLimit`] and skips the final
+/// Hessian. This also applies when you resume from a checkpoint with the original objective and
+/// coordinate mapping. The run returns an error if the budget runs out before the initial value
+/// and gradient are available.
 #[derive(Clone, Debug)]
 pub struct LBFGSB<
     T: RealScalar = f64,

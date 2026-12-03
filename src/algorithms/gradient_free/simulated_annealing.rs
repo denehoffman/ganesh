@@ -200,6 +200,10 @@ where
 }
 
 /// Scalar- and linear-algebra-generic simulated-annealing optimizer.
+///
+/// If an [evaluation budget](crate::core::EvaluationBudget) blocks a proposal, the run returns
+/// the best fit so far with [`StopReason::EvaluationLimit`] and keeps the temperature from
+/// the last completed step. The run returns an error if the budget blocks the initial evaluation.
 #[derive(Clone, Debug)]
 pub struct SimulatedAnnealing<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

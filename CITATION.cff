@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use ganesh in published work, please cite the software and record the exact version used."
+type: software
+title: "ganesh: Function Minimization in Rust, Simplified"
+authors:
+  - family-names: Hoffman
+    given-names: Nathaniel Dene
+version: 0.30.1 # x-release-please-version
+repository-code: "https://github.com/denehoffman/ganesh"
+url: "https://docs.rs/ganesh"
+license:
+  - Apache-2.0
+  - MIT
+keywords:
+  - minimization
+  - optimization
+  - sampling
+  - Rust

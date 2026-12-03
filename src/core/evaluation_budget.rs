@@ -9,8 +9,19 @@ use crate::{
 /// A hard cap on calls to a user evaluation function.
 ///
 /// Each allowed invocation consumes one call, including invocations that return an error.
-/// Create a new budget per run, or share one to cap the combined work of multiple objectives
-/// or workers. Reservations are atomic.
+/// You can give each run its own budget or share one across objectives and workers, since
+/// reservations are atomic.
+///
+/// [`Self::value_only`] wraps an objective or log density and counts individual calls, while
+/// [`Self::with_derivatives`] also forwards analytic derivatives and fused callbacks. If you
+/// use bounded numerical differences, you can attach the budget with
+/// [`crate::traits::BoundedFiniteDifferences::with_evaluation_budget`] so that each probe counts.
+/// [`Self::attempted`] counts reservations, while [`crate::core::EvalCounts`] records the
+/// quantities requested by the solver.
+///
+/// When a call would exceed the limit, the adapter returns [`GaneshError::EvaluationLimit`].
+/// Each solver's documentation explains when it can return a partial fit with
+/// [`crate::traits::StopReason::EvaluationLimit`] in that situation.
 #[derive(Debug)]
 pub struct EvaluationBudget {
     limit: usize,

@@ -26,7 +26,7 @@
     <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fcodspeed.io%2Fbadge.json&style=for-the-badge" alt="CodSpeed"/></a>
 </p>
 
-`ganesh` (/ɡəˈneɪʃ/), named after the Hindu god of wisdom, provides minimization and sampling algorithms through scalar- and linear-algebra-generic Rust interfaces. Most users implement [`CostFunction`](https://docs.rs/ganesh/latest/ganesh/traits/trait.CostFunction.html), optionally implement [`Gradient`](https://docs.rs/ganesh/latest/ganesh/traits/trait.Gradient.html), and run an algorithm. Default finite differences keep analytic derivatives optional.
+`ganesh` (/ɡəˈneɪʃ/), named after the Hindu god of wisdom, provides minimization and sampling algorithms through scalar- and linear-algebra-generic Rust interfaces. Most users implement [`CostFunction`](https://docs.rs/ganesh/latest/ganesh/traits/numeric_problem/trait.ScalarCostFunction.html), optionally implement [`Gradient`](https://docs.rs/ganesh/latest/ganesh/traits/numeric_problem/trait.ScalarGradient.html), and run an algorithm. Default finite differences keep analytic derivatives optional.
 
 # Table of Contents
 - [Key Features](#key-features)
@@ -147,92 +147,16 @@ The `ganesh` crate uses algorithm methods such as `Algorithm::process`,
 and `Algorithm::process_default` as the primary
 entrypoints for running optimizers and samplers.
 
-For a completed run, `result.message.stop_reason()` gives an optional Rust `StopReason`, such as
-`Converged`, `StepLimit`, or `Cancelled`. Python exposes the same classification as
-`result.message.stop_reason` using names such as `"step_limit"`. The display message and
-`success` flag still describe the legacy status. For example, a sampler that reaches its step
-budget reports success with `StopReason::StepLimit`. Older JSON summaries can omit the reason.
-Construct custom `StatusMessage` values with `StatusMessage::default()` and its setters.
-
-`result.message.completed_steps()` in Rust and `result.message.completed_steps` in Python
-report the total steps that reached the post-step termination checks. The count includes saved
-steps on resume. For example, resuming at step 500 with `MaxSteps(800)` reports 800 after
-300 more completed steps. Samplers report completed sweeps independently of how many draws they
-keep. JSON summaries include `completed_steps` on the message.
-
-Use `ganesh::core::EvaluationBudget::new(limit)` to put a hard cap on calls to a value-only
-objective or log density, then pass `&budget.value_only(&problem)` to the solver. For
-`BoundedFiniteDifferences`, attach the budget with `.with_evaluation_budget(&budget)` so each
-feasible probe is counted. `budget.attempted()` includes calls that returned an error. When a
-required call would exceed the cap, the default behavior is to propagate `GaneshError::EvaluationLimit`.
-If the cap blocks an optional final Hessian, the fit remains available with
-`UncertaintyFailure::EvaluationLimit`.
-
-For an objective with its own derivatives, use `budget.with_derivatives(&problem)` to preserve
-its derivative and fused callbacks. `budget.attempted()` counts each forwarded invocation once,
-including fused calls. The solver's `EvalCounts` reports the quantities requested. Work performed
-inside a forwarded callback, including default numerical derivatives, is part of that one call.
-Use `value_only` or `BoundedFiniteDifferences` for per-probe accounting. To cap work at a custom
-boundary, put `budget.evaluate(|| ...)` around the operation that should reserve one call.
-
-Differential evolution can return a fit with `StopReason::EvaluationLimit` from `process` and
-its default-callback variants. During an interrupted generation it returns the best point from
-the last committed population, and reports evaluations spent on the unfinished generation.
-If initialization runs out of budget, the best finite point already evaluated is available.
-With no finite point, the error propagates. The fixed-generation `run_steps` API propagates
-budget exhaustion as an error.
-
-L-BFGS-B returns the last accepted point with `StopReason::EvaluationLimit` when a line search
-runs out of calls. This also applies to runs resumed from a checkpoint. When the budget stops
-the line search, L-BFGS-B skips any requested final Hessian. Budget errors during initialization
-propagate if the initial value and gradient could not both be computed.
-
-Trust-region `process` also returns the last accepted fit when a trial exhausts the budget.
-It applies a trial's radius change when the step completes, after any required gradient and
-Hessian evaluations. Exhaustion while preparing the starting model or during a fixed-step
-`run_steps` call returns an error.
-
-Adam and conjugate gradient also return the last accepted fit with `StopReason::EvaluationLimit`
-if a step runs out of calls. Adam commits its trial point and moment updates together after the
-trial value succeeds. Conjugate gradient skips the final Hessian after a budget stop. A budget too
-small to evaluate the starting point still returns an error.
-
-Nelder–Mead returns the best vertex of the last completed simplex with
-`StopReason::EvaluationLimit`, including on runs resumed from a checkpoint. It applies a shrink
-after all replacement vertices have been evaluated. A checkpoint saved at a budget stop can
-retry the interrupted step with a fresh budget. Budget exhaustion before the starting simplex
-is ready returns an error.
-
-CMA-ES returns the best fit through the last completed generation when the evaluation budget
-runs out. Calls spent on a partial generation are counted. Simulated annealing returns its best
-fit so far and leaves the temperature at the last completed step. Both return an error if the
-initial objective evaluation exceeds the budget.
-
-Minimization results report the final point and objective value separately from optional uncertainty
-estimation. A final Hessian error leaves the fit available, with an `Uncertainty::Unavailable`
-reason in the summary. Rust callers can use `result.covariance()` and `result.standard_errors()`
-to obtain optional estimates. In Python, `result.covariance` and `result.std` return `None` when
-estimates are absent, and `result.uncertainty_failure` describes any failure. Rust JSON summaries
-include an `uncertainty` object with a `status` and either the estimate or the failure reason, as
-applicable. CMA-ES exposes its internal sampling covariance through `CMAES::search_covariance()`.
-
-Minimizers report incompatible starting geometry as a failed summary before evaluating the
-objective. Fixed-step differential evolution, fixed-step trust region, and bounded finite
-differences use `ganesh::error::GaneshError<E>`. The `Evaluation(E)` variant carries the original
-callback error. Use `Transform::try_to_internal` and `Transform::try_to_external` for checked
-conversion with built-in transforms and their compositions.
-
-L-BFGS-B and Nelder–Mead check saved geometry before restoring a checkpoint. `restore` and
-`process_from_checkpoint` return `GaneshError::ConfigError` for incompatible dimensions or
-saved state. Resume with the original objective and coordinate mapping because the solver reuses
-saved evaluations.
+[`EvaluationBudget`](https://docs.rs/ganesh/latest/ganesh/core/evaluation_budget/struct.EvaluationBudget.html)
+lets you cap the number of calls to your objective, and each solver's documentation explains
+what it returns when that limit is reached.
 
 ## Algorithms
 
 At the moment, `ganesh` contains the following [`Algorithm`](https://docs.rs/ganesh/latest/ganesh/traits/algorithm/trait.Algorithm.html)s:
 - Gradient descent/quasi-Newton:
   - [`L-BFGS-B`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/lbfgsb/struct.LBFGSB.html)
-  - [`Adam`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/adam/struct.Adam.html) (for stochastic [`CostFunction`](https://docs.rs/ganesh/latest/ganesh/traits/cost_function/trait.CostFunction.html)s)
+  - [`Adam`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/adam/struct.Adam.html) (for stochastic [`CostFunction`](https://docs.rs/ganesh/latest/ganesh/traits/numeric_problem/trait.ScalarCostFunction.html)s)
   - [`Conjugate-Gradient`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/conjugate_gradient/struct.ConjugateGradient.html)
   - [`Trust Region`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/trust_region/struct.TrustRegion.html)
 - Gradient-free:
@@ -251,20 +175,23 @@ All algorithms are written in pure Rust, including [`L-BFGS-B`](https://docs.rs/
 
 ### Certified global minimization
 
-Enable `certified` to use `ganesh::algorithms::global::CertifiedMinimizer`, backed by maryada.
-Supply a finite box and an interval callback that encloses the same continuous objective on every
-sub-box, including singletons. The requested absolute tolerance is measured in objective units.
+The `certified` feature adds `ganesh::algorithms::global::CertifiedMinimizer`, which uses maryada
+to bound the global minimum of a continuous objective over a finite box. The interval callback
+you supply must enclose the objective over each sub-box it receives, including boxes that contain
+only a single point.
 
-Run it with `Algorithm::process`, a `CertifiedConfig`, and `()` in the initial-state slot.
-Each step processes one domain. `MaxSteps` limits domain steps, and
-`CertifiedConfig::with_max_evaluations` caps objective calls for that run. Save the frontier with
-`save_checkpoint()` and resume through `CheckpointableAlgorithm::process_from_checkpoint` using the
-same objective and box. The result reports the minimum-value enclosure and the best evaluated
-point with its own enclosure. `StopReason::Converged` means the absolute gap was certified.
-Budget stops and `SearchExhausted` can return a wider enclosure.
+You can run the minimizer with `Algorithm::process` by passing a `CertifiedConfig` and `()` as
+the initial state. Each step processes one domain, so `MaxSteps` limits how many domains are
+processed, while `CertifiedConfig::with_max_evaluations` caps calls to the interval callback.
+The result gives an enclosure for the global minimum and, when available, the best evaluated
+point with its own enclosure. The solver reports `StopReason::Converged` when the enclosure
+meets the requested absolute tolerance in objective units, while a budget stop or
+`SearchExhausted` can leave a wider enclosure.
 
-Run the [multimodal example](examples/certified_global/main.rs) to pause and resume a search with two
-known global minima.
+You can save the search frontier with `save_checkpoint()` and pick up where you left off with
+`CheckpointableAlgorithm::process_from_checkpoint`, using the same objective and box. The
+[multimodal example](examples/certified_global/main.rs) demonstrates this on a function with
+two known global minima.
 
 ```shell
 cargo run --release --features certified --example certified_global
@@ -275,7 +202,8 @@ cargo run --release --features certified --example certified_global
 The `examples` directory contains a compact generic numeric example and polished showcase examples
 for optimization, fitting, multistart minimization, swarms, and ensemble sampling. In particular,
 `periodic_fit` combines scaling, positivity, and cyclic phase coordinates, while `multistart`
-searches the local basins of the Rastrigin function. Run any Rust example directly:
+searches the local basins of the Rastrigin function. You can run any Rust example directly,
+including the particle swarm example below.
 
 ```shell
 cargo run --release --example pso
@@ -287,9 +215,10 @@ a standalone `uv` script whose Python dependencies are pinned inline.
 
 ## Python Bindings for Downstream Crates
 
-Enable the `python` feature alongside PyO3 0.30 in the downstream extension crate. Use Python
-3.9 or later and `numpy` 0.30 if the extension also depends directly on the Rust NumPy bindings.
-For example, an extension crate next to a ganesh checkout can use the following dependencies.
+The `python` feature lets downstream extension crates reuse ganesh's bindings with PyO3 0.30
+and Python 3.9 or later. An extension that also uses the Rust NumPy bindings can declare
+`numpy` 0.30 directly. Here's what the dependencies look like for an extension crate next to a
+ganesh checkout.
 
 ```toml
 [lib]
@@ -300,9 +229,9 @@ ganesh = { path = "../ganesh", features = ["python"] }
 pyo3 = { version = "0.30.1", features = ["extension-module"] }
 ```
 
-Re-export the declarative submodule from the downstream module. This preserves PyO3's
-introspection metadata, so `maturin generate-stubs` can generate type hints for both the Ganesh
-objects and the downstream API:
+When your extension re-exports the declarative submodule, it preserves PyO3's introspection
+metadata so `maturin generate-stubs` can generate type hints for both the ganesh objects and the
+downstream API.
 
 ```rust
 #[pyo3::pymodule]
@@ -339,9 +268,9 @@ limit = MaxSteps(20_000)
 Each Rust wrapper exposes `to_rust` (or an `Into`/`TryInto` conversion) for downstream bindings.
 `PythonCallbackBundle` starts from an algorithm's normal Rust callbacks, accepts any downstream
 Rust `Observer` or `Terminator`, and can also append Python callables with `(step, status)`
-signatures. Use `process_with_python_callbacks` to run the algorithm and propagate Python callback
-exceptions correctly. The helper layer currently targets Ganesh's default `f64`/nalgebra backend;
-downstream crates remain free to expose additional numeric specializations and custom status data.
+signatures. You can run the algorithm with `process_with_python_callbacks`, which propagates
+exceptions raised by Python callbacks. The helper layer uses ganesh's default `f64`/nalgebra
+backend, and downstream crates can expose additional numeric specializations and custom status data.
 
 ## Parameter Transforms
 All [`Algorithm`](https://docs.rs/ganesh/latest/ganesh/traits/algorithm/trait.Algorithm.html)s in `ganesh` can be constructed to have access to a feature which allows algorithms which usually function in unbounded parameter spaces to only return results inside a bounding box. This is done via a parameter transformation, similar to that used by [`LMFIT`](https://lmfit.github.io/lmfit-py/) and [`MINUIT`](https://root.cern.ch/doc/master/classTMinuit.html). This transform is not directly useful with algorithms which already have bounded implementations, like [`L-BFGS-B`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/lbfgsb/struct.LBFGSB.html), but it can be combined with other transformations which may be useful to algorithms with bounds. While the user inputs parameters within the bounds, unbounded algorithms can (and in practice will) convert those values to a set of unbounded "internal" parameters. When functions are called, however, these internal parameters are converted back into bounded "external" parameters, via the following transformations:
@@ -375,18 +304,17 @@ While `MINUIT` and `LMFIT` recommend caution in interpreting covariance matrices
 fits with bounds transforms, `ganesh` does not, since it implements higher-order derivatives on
 these bounds while these other libraries use linear approximations.
 
-Transforms can be composed in application order with [`Transform::then`](https://docs.rs/ganesh/latest/ganesh/traits/trait.Transform.html#method.then). For example, a scaling transform can be followed by periodic canonicalization and then a bounds transform.
+Transforms can be composed in application order with [`Transform::then`](https://docs.rs/ganesh/latest/ganesh/traits/transform/trait.Transform.html#method.then). For example, a scaling transform can be followed by periodic canonicalization and then a bounds transform.
 
 ### Sampling with transforms
 
-AIES and ESS default callbacks limit a run to 4,000 ensemble steps. For a different budget,
-call `process` with a fresh callback set containing `MaxSteps(n)`. ESS also has a separate
+AIES and ESS default to 4,000 ensemble steps, though you can pass a fresh callback set with
+`MaxSteps(n)` to `process` if you want a different limit. ESS also has a separate
 `with_max_shrink_steps` setting for the slice search within each ensemble step.
 
-AIES and ESS take a `LogDensity` defined with respect to the external coordinates.
-They sample in internal coordinates by adding the log absolute Jacobian determinant
-of the transform and report draws in external coordinates. Remove any Jacobian
-correction previously added by the density callback.
+AIES and ESS take a `LogDensity` defined in external coordinates and report draws in those
+same coordinates. Internally, the samplers add the log absolute Jacobian determinant of the
+transform, so including that correction in the density callback would count it twice.
 
 `Bounds`, `ScaleTransform`, and `IdentityTransform` supply this correction. A
 chain supports sampling when each stage supplies its own correction. Custom
@@ -400,12 +328,12 @@ calling the density and retain initial samples only after every walker passes.
 
 ### Periodic parameters
 
-[`PeriodicTransform`](https://docs.rs/ganesh/latest/ganesh/traits/struct.PeriodicTransform.html)
+[`PeriodicTransform`](https://docs.rs/ganesh/latest/ganesh/traits/transform/struct.PeriodicTransform.html)
 represents cyclic coordinates on a canonical half-open interval `[a, b)` while leaving the
 optimizer's internal coordinate unbounded:
 
 ```math
-x_\text{ext} = a + (x_\text{int} - a) \mathbin{\operatorname{rem\_euclid}} (b-a)
+x_\text{ext} = a + ((x_\text{int} - a) \bmod (b - a))
 ```
 
 Away from the displayed seam, the transform has an identity Jacobian and zero component Hessians.
@@ -420,6 +348,10 @@ internal density.
 * There should be more tests and documentation (as usual).
 
 ## Citations
+
+If you use `ganesh` in published work, you can find the software citation in
+[`CITATION.cff`](CITATION.cff) and include the exact version you used.
+
 While this project does not currently have an associated paper, most of the algorithms it implements do, and they should be cited appropriately. Citations are also generally available in the documentation.
 
 ### ESS MCMC Sampler
