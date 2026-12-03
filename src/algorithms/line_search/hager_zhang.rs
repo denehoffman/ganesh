@@ -43,7 +43,8 @@ where
     T: RealScalar,
     B: LinearAlgebra<T>,
 {
-    /// Set the maximum number of secant iterations.
+    /// Set the maximum number of secant iterations. A limit of zero skips secant refinements
+    /// and still checks the initial bracket endpoints.
     pub const fn with_max_iterations(mut self, max_iterations: usize) -> Self {
         self.max_iterations = max_iterations;
         self
@@ -255,7 +256,7 @@ where
         let search = (|| -> Result<_, ProbeError<T, E>> {
             let mut a = T::epsilon();
             let mut b = max_step.unwrap_or_else(|| T::literal(1e5));
-            let mut iteration = 0;
+            let mut refinements_left = self.max_iterations;
             loop {
                 let (phi_a, gradient_a) = line.probe(a, SearchLine::value_and_gradient)?;
                 let dphi_a = gradient_a.dot(direction);
@@ -275,6 +276,13 @@ where
                         gradient: gradient_b,
                     }));
                 }
+                if refinements_left == 0 {
+                    return Ok(Err(LineSearchOutput {
+                        alpha: a,
+                        fx: phi_a,
+                        gradient: gradient_a,
+                    }));
+                }
                 let (mut next_a, mut next_b) =
                     self.secant2(&mut line, epsilon_k, a, dphi_a, b, dphi_b)?;
                 if next_b - next_a > self.gamma * (b - a) {
@@ -283,14 +291,7 @@ where
                         self.update(&mut line, epsilon_k, next_a, next_b, midpoint)?;
                 }
                 (a, b) = (next_a, next_b);
-                if iteration > self.max_iterations {
-                    return Ok(Err(LineSearchOutput {
-                        alpha: a,
-                        fx: phi_a,
-                        gradient: gradient_a,
-                    }));
-                }
-                iteration += 1;
+                refinements_left -= 1;
             }
         })();
         let ProbeError {

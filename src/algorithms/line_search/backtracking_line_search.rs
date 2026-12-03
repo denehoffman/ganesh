@@ -5,6 +5,10 @@ use crate::traits::{Gradient, LineSearch, LineSearchOutput, LineSearchResult, Li
 use std::marker::PhantomData;
 
 /// Scalar- and linear-algebra-generic Armijo backtracking line search.
+///
+/// The initial step is the supplied positive finite cap, or one for an unbounded search
+/// (`None` or positive infinity). If the cap is zero, negative, or `NaN`, the search returns
+/// the starting point without probing.
 #[derive(Clone, Debug)]
 pub struct BacktrackingLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rho: T,
@@ -36,7 +40,7 @@ where
     /// # Errors
     /// Returns a configuration error unless `rho` is in `(0, 1)`.
     pub fn with_rho(mut self, rho: T) -> GaneshResult<Self> {
-        if rho <= T::zero() || rho >= T::one() {
+        if !(rho > T::zero() && rho < T::one()) {
             return Err(GaneshError::ConfigError(
                 "backtracking rho must be in (0, 1)".to_string(),
             ));
@@ -84,7 +88,19 @@ where
         };
         let fx = line.start.fx;
         let gradient = line.start.gradient;
-        let mut alpha = max_step.unwrap_or_else(T::one);
+        let no_step = || {
+            Ok(Err(LineSearchOutput {
+                alpha: T::zero(),
+                fx,
+                gradient: gradient.clone(),
+            }))
+        };
+        let mut alpha = match max_step {
+            None => T::one(),
+            Some(cap) if cap == T::infinity() => T::one(),
+            Some(cap) if cap > T::zero() => cap,
+            Some(_) => return no_step(),
+        };
         let directional_derivative = gradient.dot(direction);
         let recoverable = |error: &E| problem.is_recoverable_trial_error(error);
         let mut rejected = None;
@@ -105,15 +121,11 @@ where
                 }
             }
             alpha = alpha * self.rho;
-            if alpha <= T::epsilon() || (rejected.is_some() && !alpha.is_finite()) {
+            if alpha <= T::epsilon() {
                 if let Some(error) = rejected {
                     return Err(error);
                 }
-                return Ok(Err(LineSearchOutput {
-                    alpha: T::zero(),
-                    fx,
-                    gradient: gradient.clone(),
-                }));
+                return no_step();
             }
         }
     }
@@ -150,6 +162,13 @@ mod tests {
     fn with_rho_errors_when_out_of_range_high() {
         assert!(BacktrackingLineSearch::<f64>::default()
             .with_rho(1.0)
+            .is_err());
+    }
+
+    #[test]
+    fn with_rho_rejects_nan() {
+        assert!(BacktrackingLineSearch::<f64>::default()
+            .with_rho(f64::NAN)
             .is_err());
     }
 

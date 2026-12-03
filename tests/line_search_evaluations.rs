@@ -9,7 +9,7 @@ use ganesh::{
             StrongWolfeLineSearch,
         },
     },
-    core::{Callbacks, EvalCounts, MaxSteps},
+    core::{Callbacks, EvalCounts, EvaluationBudget, MaxSteps},
     traits::{
         Algorithm, CostFunction, Gradient, LineSearch, LineSearchResult, LineSearchStart,
         Transform, TransformedProblem,
@@ -214,6 +214,104 @@ fn more_thuente_failure_values_belong_to_the_returned_step() {
     assert_eq!(output.fx, 0.5 * trial.dot(&trial));
     assert_eq!(output.gradient, trial);
     assert_eq!(evals, EvalCounts::new(1, 1, 0));
+}
+
+#[test]
+fn hager_zhang_exhaustion_returns_a_step_with_its_cached_evaluations() {
+    let x: Vector = [2.0].into();
+    let direction: Vector = [-0.03].into();
+    for max_iterations in [0, 1, 8] {
+        let problem = CountingQuadratic::default();
+        let mut evals = EvalCounts::default();
+        let output = HagerZhangLineSearch::default()
+            .with_max_iterations(max_iterations)
+            .search_from(
+                LineSearchStart {
+                    x: &x,
+                    fx: 2.0,
+                    gradient: &x,
+                },
+                &direction,
+                Some(0.15),
+                &problem,
+                &(),
+                &mut evals,
+            )
+            .unwrap()
+            .unwrap_err();
+
+        let trial = x.add_scaled(&direction, output.alpha);
+        assert_eq!(output.fx, 0.5 * trial.dot(&trial));
+        assert_eq!(output.gradient, trial);
+        assert!(problem.f_points.borrow().contains(&trial.get(0)));
+        assert!(problem.g_points.borrow().contains(&trial.get(0)));
+        if max_iterations == 0 {
+            assert_eq!(evals, EvalCounts::new(2, 2, 0));
+        }
+    }
+}
+
+#[test]
+fn backtracking_rejects_unusable_caps_without_probing() {
+    let problem = CountingQuadratic::default();
+    let budget = EvaluationBudget::new(0);
+    let objective = budget.with_derivatives(&problem);
+    let x: Vector = [1.0].into();
+    for cap in [f64::NAN, f64::NEG_INFINITY, -1.0, 0.0] {
+        let mut evals = EvalCounts::default();
+        let output = BacktrackingLineSearch::default()
+            .search_from(
+                LineSearchStart {
+                    x: &x,
+                    fx: 0.5,
+                    gradient: &x,
+                },
+                &x.neg(),
+                Some(cap),
+                &objective,
+                &(),
+                &mut evals,
+            )
+            .unwrap()
+            .unwrap_err();
+
+        assert_eq!(output.alpha, 0.0);
+        assert_eq!(output.fx, 0.5);
+        assert_eq!(output.gradient, x);
+        assert_eq!(evals, EvalCounts::default());
+    }
+}
+
+#[test]
+fn backtracking_treats_positive_infinity_as_an_unbounded_step() {
+    let x: Vector = [1.0].into();
+    for cap in [None, Some(f64::INFINITY)] {
+        let problem = CountingQuadratic::default();
+        let budget = EvaluationBudget::new(2);
+        let mut evals = EvalCounts::default();
+        let output = BacktrackingLineSearch::default()
+            .search_from(
+                LineSearchStart {
+                    x: &x,
+                    fx: 0.5,
+                    gradient: &x,
+                },
+                &x.neg(),
+                cap,
+                &budget.with_derivatives(&problem),
+                &(),
+                &mut evals,
+            )
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(output.alpha, 1.0);
+        assert_eq!(output.fx, 0.0);
+        assert_eq!(output.gradient, [0.0].into());
+        assert_eq!(evals, EvalCounts::new(1, 1, 0));
+        assert_eq!(*problem.f_points.borrow(), [0.0]);
+        assert_eq!(*problem.g_points.borrow(), [0.0]);
+    }
 }
 
 #[test]
