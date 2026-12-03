@@ -188,7 +188,7 @@
 //! [`PeriodicTransform`](crate::traits::PeriodicTransform) canonicalizes cyclic coordinates into a
 //! half-open interval while leaving the optimizer's internal coordinate unbounded:
 //! ```math
-//! x_\text{ext} = a + (x_\text{int} - a) \mathbin{\operatorname{rem\_euclid}} (b-a)
+//! x_\text{ext} = a + ((x_\text{int} - a) \bmod (b - a))
 //! ```
 //! Away from the seam its Jacobian is the identity and its component Hessians are zero. Objective
 //! values and derivatives must agree across the seam. The repeated lift is suitable for

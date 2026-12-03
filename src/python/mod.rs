@@ -1,7 +1,8 @@
 //! Reusable `pyo3` types for downstream Python extension modules.
 //!
-//! Enable the `python` feature, then re-export the `ganesh` submodule from an inline downstream
-//! `#[pymodule]`. This crate intentionally does not define a top-level extension module.
+//! Your extension can use the `python` feature alongside the same `pyo3` version series as
+//! ganesh. Re-exporting the `ganesh` submodule from an inline `#[pymodule]` preserves the
+//! metadata that `maturin generate-stubs` needs to generate type hints.
 //!
 //! ```
 //! #[pyo3::pymodule]
@@ -10,6 +11,11 @@
 //!     use ganesh::python::ganesh;
 //! }
 //! ```
+//!
+//! The config wrappers expose `to_rust` methods or conversion traits. You can combine Rust
+//! observers and terminators with Python callables that receive `(step, status)` using
+//! [`PythonCallbackBundle`], then run the algorithm with [`process_with_python_callbacks`],
+//! which propagates exceptions raised by those callables. The helpers use `f64` and nalgebra.
 
 mod callbacks;
 mod config;

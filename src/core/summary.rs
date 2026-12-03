@@ -160,8 +160,13 @@ pub enum Uncertainty<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider
 
 /// Scalar- and linear-algebra-generic result of a minimization run.
 ///
-/// Serialization is deliberately not a core requirement: it is available to adapters when the
-/// selected scalar and provider storage types support it.
+/// If an optional final Hessian fails, the summary still contains the final parameters and
+/// objective value, with the reason recorded in [`Uncertainty::Unavailable`]. When an estimate
+/// is available, you can read it in external parameter coordinates through [`Self::covariance`]
+/// or [`Self::standard_errors`].
+///
+/// If the scalar and provider storage types support serialization, the JSON `uncertainty`
+/// object contains a `status` along with any estimate or failure reason.
 #[derive(Clone, Serialize)]
 #[serde(bound(
     serialize = "T: Serialize, B::VectorStorage: Serialize, B::MatrixStorage: Serialize"

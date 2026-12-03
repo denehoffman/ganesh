@@ -175,6 +175,11 @@ where
 }
 
 /// Scalar- and linear-algebra-generic nonlinear conjugate-gradient optimizer.
+///
+/// If a line search runs out of its [evaluation budget](crate::core::EvaluationBudget), you get
+/// the last accepted fit with [`crate::traits::StopReason::EvaluationLimit`], and the solver skips
+/// the final Hessian. The run returns an error if the budget runs out before it has both the
+/// initial value and gradient.
 #[derive(Clone, Debug)]
 pub struct ConjugateGradient<
     T: RealScalar = f64,

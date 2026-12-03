@@ -229,6 +229,9 @@ impl StatusMessage {
     }
 
     /// Returns the reason recorded when the run stopped, if available.
+    ///
+    /// JSON and Python use the name from [`StopReason::as_str`], such as `"step_limit"`,
+    /// although older serialized summaries may omit the field.
     pub const fn stop_reason(&self) -> Option<StopReason> {
         self.stop_reason
     }
@@ -238,6 +241,8 @@ impl StatusMessage {
     /// A step is complete once the driver reaches its post-step termination checks. Initialization,
     /// postprocessing, and a step that stops during the status check are excluded.
     /// Returns `None` when the count is unavailable, such as in older serialized summaries.
+    /// For example, resuming at step 500 with [`MaxSteps(800)`](crate::core::MaxSteps) permits
+    /// 300 more completed steps. For samplers this counts sweeps independently of draw retention.
     pub const fn completed_steps(&self) -> Option<usize> {
         self.completed_steps
     }

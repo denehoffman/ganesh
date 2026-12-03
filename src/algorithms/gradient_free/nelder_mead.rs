@@ -307,6 +307,13 @@ where
 }
 
 /// Scalar- and linear-algebra-generic Nelder-Mead optimizer.
+///
+/// Nelder–Mead applies a shrink once it has evaluated all replacement vertices. If an
+/// [evaluation budget](crate::core::EvaluationBudget) interrupts a step, either on a fresh run
+/// or after resuming, you get the best vertex of the last completed simplex with
+/// [`StopReason::EvaluationLimit`]. A checkpoint captured at that point lets you retry the
+/// step with a fresh budget. The run returns an error if the budget runs out before the starting
+/// simplex is ready.
 #[derive(Clone, Debug)]
 pub struct NelderMead<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     simplex: Vec<Vertex<T, B>>,

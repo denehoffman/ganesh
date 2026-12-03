@@ -1,4 +1,17 @@
 //! Generic ensemble Markov-chain Monte Carlo algorithms.
+//!
+//! [AIES] and [ESS] default to 4,000 ensemble sweeps, though you can give
+//! [`Algorithm::process`] a different limit with a callback set such as
+//! `Callbacks::empty().with_terminator(MaxSteps(20_000))`. ESS has its own
+//! [limit on attempts to shrink a slice](ESSConfig::with_max_shrink_steps), and
+//! [ChainStorageMode] controls how many draws the sampler retains.
+//!
+//! You provide the [log density](crate::traits::LogDensity) in external coordinates, which
+//! are also the coordinates of the returned draws. If you use a parameter transform, the
+//! sampler computes the internal target by adding the
+//! [log absolute Jacobian determinant](crate::traits::Transform::log_abs_det_jacobian)
+//! for bounds, scaling, identity maps, or a chain of supported maps. In all cases, each
+//! initial walker needs finite coordinates and a finite log density in the sampling chart.
 
 use crate::core::{LinearAlgebra, RandomScalar, Vector};
 use crate::traits::{Algorithm, Terminator};
