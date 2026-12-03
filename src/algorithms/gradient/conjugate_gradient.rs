@@ -1,4 +1,6 @@
-use crate::algorithms::{gradient::GradientStatus, line_search::StrongWolfeLineSearch};
+use crate::algorithms::{
+    gradient::GradientStatus, line_search::StrongWolfeLineSearch, stop_on_evaluation_limit,
+};
 use crate::core::{
     Callbacks, LinearAlgebra, MaxSteps, MinimizationSummary, NalgebraProvider, PseudoInverse,
     RealScalar, Vector,
@@ -348,7 +350,7 @@ where
                 self.direction = self.gradient.neg();
                 return Ok(());
             }
-            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+            Err(error) => return stop_on_evaluation_limit(status, problem, error),
         };
         self.x = self.x.add_scaled(&self.direction, alpha);
         self.fx = fx;

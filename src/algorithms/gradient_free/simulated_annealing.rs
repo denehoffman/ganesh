@@ -1,6 +1,6 @@
 //! Scalar- and linear-algebra-generic simulated annealing.
 
-use crate::algorithms::gradient_free::GradientFreeStatus;
+use crate::algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit};
 use crate::core::utils::sample_standard_normal;
 use crate::core::{
     Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RandomScalar, Vector,
@@ -307,7 +307,10 @@ where
                     .collect(),
             )
         };
-        let proposal_fx = transformed.evaluate(&proposal, args)?;
+        let proposal_fx = match transformed.evaluate(&proposal, args) {
+            Ok(value) => value,
+            Err(error) => return stop_on_evaluation_limit(status, problem, error),
+        };
         status.evals.record_f();
         let delta = proposal_fx - self.current_fx;
         let accept =
@@ -367,7 +370,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::MaxSteps;
+    use crate::core::{EvalCounts, EvaluationBudget, MaxSteps};
     use crate::test_functions::Rosenbrock;
     use crate::traits::Bounds;
 
@@ -388,6 +391,33 @@ mod tests {
         ) -> Vector<T, B> {
             Vector::from_vec((0.._current.len()).map(|_| T::one()).collect())
         }
+    }
+
+    #[test]
+    fn blocked_proposal_preserves_the_fit_and_temperature() {
+        let config = SimulatedAnnealingConfig::<f64>::default().with_proposal_generator(TowardOne);
+        let cooled_once = config.initial_temperature * config.cooling_rate;
+        let budget = EvaluationBudget::new(2);
+        let mut solver = SimulatedAnnealing::new(Some(4));
+        let fit = solver
+            .process(
+                &budget.value_only(&Rosenbrock { n: 2 }),
+                &(),
+                [0.0, 0.0],
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(2)),
+            )
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(1));
+        assert_eq!(fit.evals, EvalCounts::new(2, 0, 0));
+        assert_eq!(budget.attempted(), 2);
+        assert_eq!(fit.x, [1.0, 1.0].into());
+        assert_eq!(fit.fx, 0.0);
+        assert_eq!(solver.current_x, fit.x);
+        assert_eq!(solver.current_fx, fit.fx);
+        assert_eq!(solver.temperature, cooled_once);
     }
 
     #[test]

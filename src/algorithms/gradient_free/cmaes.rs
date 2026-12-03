@@ -1,6 +1,6 @@
 //! Scalar- and linear-algebra-generic full-covariance CMA-ES.
 
-use crate::algorithms::gradient_free::GradientFreeStatus;
+use crate::algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit};
 use crate::core::utils::sample_standard_normal;
 use crate::core::{
     Callbacks, LinearAlgebra, Matrix, MaxSteps, MinimizationSummary, NalgebraProvider,
@@ -830,7 +830,10 @@ where
             );
             let y = eigenvectors.mul_vec(&scaled);
             let x = self.mean.add_scaled(&y, self.sigma);
-            let fx = transformed.evaluate(&x, args)?;
+            let fx = match transformed.evaluate(&x, args) {
+                Ok(value) => value,
+                Err(error) => return stop_on_evaluation_limit(status, problem, error),
+            };
             status.evals.record_f();
             population.push(Candidate { x, y, fx });
         }
@@ -983,6 +986,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{EvalCounts, EvaluationBudget};
     use crate::test_functions::Rosenbrock;
     use crate::traits::Bounds;
     use std::convert::Infallible;
@@ -997,6 +1001,50 @@ mod tests {
         fn evaluate(&self, _x: &Vector<T, B>, _: &()) -> Result<T, Infallible> {
             Ok(T::one())
         }
+    }
+
+    #[test]
+    fn interrupted_generation_preserves_the_fit_and_sampling_distribution() {
+        let problem = Rosenbrock { n: 2 };
+        let config = || CMAESConfig::default().with_population_size(4).unwrap();
+        let mut reference = CMAES::<f64>::new(Some(31));
+        let accepted = reference
+            .process(
+                &problem,
+                &(),
+                [-1.2, 1.0],
+                config(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+
+        // One starting value, four completed candidates, and two more before the stop.
+        let budget = EvaluationBudget::new(7);
+        let mut solver = CMAES::<f64>::new(Some(31));
+        let fit = solver
+            .process(
+                &budget.value_only(&problem),
+                &(),
+                [-1.2, 1.0],
+                config(),
+                Callbacks::empty().with_terminator(MaxSteps(2)),
+            )
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(1));
+        assert_eq!(fit.evals, EvalCounts::new(7, 0, 0));
+        assert_eq!(budget.attempted(), 7);
+        assert_eq!(fit.x, accepted.x);
+        assert_eq!(fit.fx, accepted.fx);
+        assert_eq!(solver.generation, 1);
+        assert_eq!(solver.mean, reference.mean);
+        assert_eq!(solver.search_covariance(), reference.search_covariance());
+        assert_eq!(solver.path_c, reference.path_c);
+        assert_eq!(solver.path_sigma, reference.path_sigma);
+        assert_eq!(solver.sigma, reference.sigma);
+        assert_eq!(solver.best_history, reference.best_history);
+        assert_eq!(solver.median_history, reference.median_history);
     }
 
     #[test]

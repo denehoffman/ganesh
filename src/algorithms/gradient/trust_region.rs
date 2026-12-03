@@ -8,7 +8,7 @@ use crate::core::{
 };
 pub use crate::traits::{Algorithm, CostFunction, Gradient, Status, Transform, TransformedProblem};
 use crate::{
-    algorithms::gradient::GradientStatus,
+    algorithms::{gradient::GradientStatus, stop_on_evaluation_limit},
     error::{GaneshError, GaneshResult},
     traits::{SupportsParameterNames, Terminator},
 };
@@ -443,7 +443,7 @@ where
         match self.attempt_step(&transformed, args, config, &mut status.evals) {
             Ok(true) => status.set_position(transformed.to_external(&self.x), self.f),
             Ok(false) => {}
-            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+            Err(error) => return stop_on_evaluation_limit(status, problem, error),
         }
         Ok(())
     }

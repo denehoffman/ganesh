@@ -12,7 +12,10 @@ pub use crate::traits::{
     Algorithm, CostFunction, Gradient, Status, SupportsParameterNames, Transform,
     TransformedProblem,
 };
-use crate::{algorithms::gradient_free::GradientFreeStatus, core::MaxSteps};
+use crate::{
+    algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit},
+    core::MaxSteps,
+};
 
 /// Compact result returned by fixed-step convenience runs.
 #[derive(Clone, Debug)]
@@ -386,11 +389,7 @@ where
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         if let Err(error) = self.evolve_generation(&transformed, args, config, &mut status.evals) {
-            let Some(limit) = transformed.exhausted_evaluation_limit(&error) else {
-                return Err(error);
-            };
-            status.message.stop_at_evaluation_limit(limit);
-            return Ok(());
+            return stop_on_evaluation_limit(status, &transformed, error);
         }
         status.set_position(transformed.to_external(&self.best.x), self.best.fx);
         Ok(())

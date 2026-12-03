@@ -1,4 +1,4 @@
-use crate::algorithms::gradient::GradientStatus;
+use crate::algorithms::{gradient::GradientStatus, stop_on_evaluation_limit};
 use crate::core::{
     Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
 };
@@ -247,7 +247,7 @@ where
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         let gradient = match transformed.gradient(&self.x, args) {
             Ok(gradient) => gradient,
-            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+            Err(error) => return stop_on_evaluation_limit(status, problem, error),
         };
         status.evals.record_g();
         let one = T::one();
@@ -277,7 +277,7 @@ where
         );
         let f_trial = match transformed.evaluate(&x_trial, args) {
             Ok(value) => value,
-            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+            Err(error) => return stop_on_evaluation_limit(status, problem, error),
         };
         self.first_moment = first_moment;
         self.second_moment = second_moment;
