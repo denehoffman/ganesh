@@ -36,7 +36,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Preserve the last accepted L-BFGS-B fit when a line search hits its evaluation budget (§3.2, `6baa967`).
 - [x] Preserve analytic and fused callbacks under an evaluation budget (§3.2, `f70fca5`).
 - [x] Preserve the last accepted trust-region fit when a trial exceeds the evaluation budget (§3.2, `a16b6d8`).
-- [x] Preserve the last accepted Adam and conjugate-gradient fits when a step exceeds its evaluation budget (§3.2).
+- [x] Preserve the last accepted Adam and conjugate-gradient fits when a step exceeds its evaluation budget (§3.2, `f5230a5`).
+- [x] Preserve the last completed Nelder–Mead simplex when a step exceeds its evaluation budget (§3.2).
 - [ ] Extend partial results to other solvers (§3.2).
 - [ ] Add rank and identifiability to uncertainty reporting and exercise a downstream laddu migration (§3.3, §9.4).
 - [ ] Share common minimization summary construction and line-search probe handling (§3.6–7).

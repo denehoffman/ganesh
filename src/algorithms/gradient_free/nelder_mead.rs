@@ -2,13 +2,13 @@
 
 use crate::algorithms::gradient_free::GradientFreeStatus;
 use crate::core::{
-    Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
+    Callbacks, EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::transform::{check_checkpoint_transform, check_dimension};
 use crate::traits::{
-    Algorithm, CheckpointableAlgorithm, CostFunction, Status, SupportsParameterNames, Terminator,
-    Transform, TransformedProblem,
+    Algorithm, CheckpointableAlgorithm, CostFunction, Status, StopReason, SupportsParameterNames,
+    Terminator, Transform, TransformedProblem,
 };
 use std::{marker::PhantomData, ops::ControlFlow};
 
@@ -422,14 +422,80 @@ where
         problem: &TransformedProblem<'_, P, T, B>,
         x: Vector<T, B>,
         args: &U,
-        status: &mut GradientFreeStatus<T, B>,
+        evals: &mut EvalCounts,
     ) -> Result<Vertex<T, B>, E>
     where
         P: CostFunction<T, B, U, E>,
     {
         let fx = problem.evaluate(&x, args)?;
-        status.evals.record_f();
+        evals.record_f();
         Ok(Vertex { x, fx })
+    }
+
+    fn advance_simplex<P, U, E>(
+        &mut self,
+        problem: &TransformedProblem<'_, P, T, B>,
+        args: &U,
+        config: &NelderMeadConfig<T, B>,
+        evals: &mut EvalCounts,
+    ) -> Result<&'static str, E>
+    where
+        P: CostFunction<T, B, U, E>,
+    {
+        let centroid = self.centroid_without_worst();
+        let worst_index = self.simplex.len() - 1;
+        let worst = &self.simplex[worst_index];
+        let reflected_x = centroid.add_scaled(&centroid.sub(&worst.x), config.reflection);
+        let reflected = Self::evaluate(problem, reflected_x, args, evals)?;
+
+        if reflected.fx < self.simplex[0].fx {
+            let expanded_x = centroid.add_scaled(&reflected.x.sub(&centroid), config.expansion);
+            let expanded = Self::evaluate(problem, expanded_x, args, evals)?;
+            let replacement = match config.expansion_method {
+                SimplexExpansionMethod::GreedyMinimization if expanded.fx < reflected.fx => {
+                    expanded
+                }
+                SimplexExpansionMethod::GreedyMinimization => reflected,
+                SimplexExpansionMethod::GreedyExpansion => expanded,
+            };
+            self.replace_worst_sorted(replacement);
+            self.relative_volume = self.relative_volume * config.reflection * config.expansion;
+            return Ok("EXPAND");
+        }
+        if reflected.fx < self.simplex[worst_index - 1].fx {
+            self.replace_worst_sorted(reflected);
+            self.relative_volume = self.relative_volume * config.reflection;
+            return Ok("REFLECT");
+        }
+
+        let outside = reflected.fx < worst.fx;
+        let target = if outside { &reflected } else { worst };
+        let contracted_x = centroid.add_scaled(&target.x.sub(&centroid), config.contraction);
+        let contracted = Self::evaluate(problem, contracted_x, args, evals)?;
+        if contracted.fx < target.fx {
+            self.replace_worst_sorted(contracted);
+            let (factor, message) = if outside {
+                (config.reflection * config.contraction, "CONTRACT OUT")
+            } else {
+                (config.contraction, "CONTRACT IN")
+            };
+            self.relative_volume = self.relative_volume * factor;
+            return Ok(message);
+        }
+
+        let best = &self.simplex[0].x;
+        let dimension = best.len();
+        let mut replacements = Vec::with_capacity(worst_index);
+        for vertex in &self.simplex[1..] {
+            let shrunk = best.add_scaled(&vertex.x.sub(best), config.shrink);
+            replacements.push(Self::evaluate(problem, shrunk, args, evals)?);
+        }
+        for (index, replacement) in replacements.into_iter().enumerate() {
+            self.replace_vertex(index + 1, replacement);
+        }
+        self.sort_simplex();
+        self.relative_volume = self.relative_volume * config.shrink.powi(dimension as i32);
+        Ok("SHRINK")
     }
 }
 
@@ -616,12 +682,20 @@ where
         self.simplex.clear();
         if let Some(simplex) = simplex {
             for vertex in simplex {
-                self.simplex
-                    .push(Self::evaluate(&transformed, vertex, args, status)?);
+                self.simplex.push(Self::evaluate(
+                    &transformed,
+                    vertex,
+                    args,
+                    &mut status.evals,
+                )?);
             }
         } else {
-            self.simplex
-                .push(Self::evaluate(&transformed, origin.clone(), args, status)?);
+            self.simplex.push(Self::evaluate(
+                &transformed,
+                origin.clone(),
+                args,
+                &mut status.evals,
+            )?);
             for coordinate in 0..origin.len() {
                 let mut vertex = origin.clone();
                 let value = origin.get(coordinate);
@@ -633,8 +707,12 @@ where
                         value * (T::one() + config.initial_step)
                     },
                 );
-                self.simplex
-                    .push(Self::evaluate(&transformed, vertex, args, status)?);
+                self.simplex.push(Self::evaluate(
+                    &transformed,
+                    vertex,
+                    args,
+                    &mut status.evals,
+                )?);
             }
         }
         self.coordinate_sum = Vector::from_vec(
@@ -667,68 +745,15 @@ where
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         let previous_best_fx = self.simplex[0].fx;
-        let centroid = self.centroid_without_worst();
-        let worst_index = self.simplex.len() - 1;
-        let worst = self.simplex[worst_index].clone();
-        let reflected_x = centroid.add_scaled(&centroid.sub(&worst.x), config.reflection);
-        let reflected = Self::evaluate(&transformed, reflected_x, args, status)?;
-
-        let step_message = if reflected.fx < self.simplex[0].fx {
-            let expanded_x = centroid.add_scaled(&reflected.x.sub(&centroid), config.expansion);
-            let expanded = Self::evaluate(&transformed, expanded_x, args, status)?;
-            let replacement = match config.expansion_method {
-                SimplexExpansionMethod::GreedyMinimization => {
-                    if expanded.fx < reflected.fx {
-                        expanded
-                    } else {
-                        reflected
-                    }
-                }
-                SimplexExpansionMethod::GreedyExpansion => expanded,
-            };
-            self.replace_worst_sorted(replacement);
-            self.relative_volume = self.relative_volume * config.reflection * config.expansion;
-            "EXPAND"
-        } else if reflected.fx < self.simplex[worst_index - 1].fx {
-            self.replace_worst_sorted(reflected);
-            self.relative_volume = self.relative_volume * config.reflection;
-            "REFLECT"
-        } else {
-            let outside = reflected.fx < worst.fx;
-            let (contraction_target, contraction_value) = if outside {
-                (reflected.x, reflected.fx)
-            } else {
-                (worst.x, worst.fx)
-            };
-            let contracted_x =
-                centroid.add_scaled(&contraction_target.sub(&centroid), config.contraction);
-            let contracted = Self::evaluate(&transformed, contracted_x, args, status)?;
-            if contracted.fx < contraction_value {
-                self.replace_worst_sorted(contracted);
-                let factor = if outside {
-                    config.reflection * config.contraction
-                } else {
-                    config.contraction
+        let step_message = match self.advance_simplex(&transformed, args, config, &mut status.evals)
+        {
+            Ok(message) => message,
+            Err(error) => {
+                let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
+                    return Err(error);
                 };
-                self.relative_volume = self.relative_volume * factor;
-                if outside {
-                    "CONTRACT OUT"
-                } else {
-                    "CONTRACT IN"
-                }
-            } else {
-                let best = self.simplex[0].clone();
-                for index in 1..self.simplex.len() {
-                    let shrunk = best
-                        .x
-                        .add_scaled(&self.simplex[index].x.sub(&best.x), config.shrink);
-                    let replacement = Self::evaluate(&transformed, shrunk, args, status)?;
-                    self.replace_vertex(index, replacement);
-                }
-                self.sort_simplex();
-                self.relative_volume =
-                    self.relative_volume * config.shrink.powi(best.x.len() as i32);
-                "SHRINK"
+                status.message.stop_at_evaluation_limit(limit);
+                return Ok(());
             }
         };
         if self.simplex[0].fx < previous_best_fx {
@@ -825,15 +850,127 @@ where
         self.initial_best = checkpoint.initial_best.clone();
         self.initial_worst = checkpoint.initial_worst.clone();
         self.relative_volume = checkpoint.relative_volume;
-        Ok((checkpoint.status.clone(), checkpoint.next_step))
+        let mut status = checkpoint.status.clone();
+        if status.message.stop_reason() == Some(StopReason::EvaluationLimit) {
+            status.message.clear_run_stop();
+        }
+        Ok((status, checkpoint.next_step))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{BudgetedObjective, EvaluationBudget, MaxSteps};
     use crate::test_functions::Rosenbrock;
     use crate::traits::Bounds;
+    use std::convert::Infallible;
+
+    struct Constant;
+
+    impl CostFunction for Constant {
+        fn evaluate(&self, _: &Vector, _: &()) -> Result<f64, Infallible> {
+            Ok(1.0)
+        }
+    }
+
+    #[test]
+    fn interrupted_shrink_preserves_all_vertices_and_cached_geometry() {
+        let config = NelderMeadConfig::default()
+            .with_initial_simplex(vec![
+                [2.0, 4.0].into(),
+                [4.0, 4.0].into(),
+                [2.0, 8.0].into(),
+            ])
+            .unwrap();
+        let mut solver = NelderMead::<f64>::default();
+        // Initialization costs three calls and a complete shrink costs four.
+        // The second shrink can evaluate one replacement before hitting the limit.
+        let budget = EvaluationBudget::new(10);
+        let fit = solver
+            .process(
+                &budget.value_only(&Constant),
+                &(),
+                [2.0, 4.0],
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(2)),
+            )
+            .unwrap();
+
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(1));
+        assert_eq!(fit.evals, EvalCounts::new(10, 0, 0));
+        assert_eq!(budget.attempted(), 10);
+        assert_eq!(fit.x, [2.0, 4.0].into());
+        assert_eq!(fit.fx, 1.0);
+        assert_eq!(solver.simplex[0].x, [2.0, 4.0].into());
+        assert_eq!(solver.simplex[1].x, [3.0, 4.0].into());
+        assert_eq!(solver.simplex[2].x, [2.0, 6.0].into());
+        assert_eq!(solver.coordinate_sum, [7.0, 14.0].into());
+        assert_eq!(solver.relative_volume, 0.25);
+    }
+
+    #[test]
+    fn a_budget_stopped_checkpoint_can_retry_the_shrink_with_a_fresh_budget() {
+        let init = [2.0, 4.0].into();
+        let config = NelderMeadConfig::default();
+        let mut solver = NelderMead::<f64>::default();
+        let mut status = GradientFreeStatus::default();
+        let budget = EvaluationBudget::new(10);
+        let problem = budget.value_only(&Constant);
+        solver
+            .initialize(&problem, &mut status, &(), &init, &config)
+            .unwrap();
+        solver.step(0, &problem, &mut status, &(), &config).unwrap();
+        solver.step(1, &problem, &mut status, &(), &config).unwrap();
+        assert_eq!(
+            status.message.stop_reason(),
+            Some(StopReason::EvaluationLimit)
+        );
+        let checkpoint = CheckpointableAlgorithm::<
+            BudgetedObjective<'_, Constant>,
+            _,
+            (),
+            GaneshError,
+        >::checkpoint(&solver, &status, 1);
+
+        let next_budget = EvaluationBudget::new(4);
+        let mut resumed = NelderMead::<f64>::default();
+        let fit = resumed
+            .process_from_checkpoint(
+                &next_budget.value_only(&Constant),
+                &(),
+                init,
+                config,
+                &checkpoint,
+                Callbacks::empty().with_terminator(MaxSteps(2)),
+            )
+            .unwrap();
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::StepLimit));
+        assert_eq!(fit.message.completed_steps(), Some(2));
+        assert_eq!(fit.evals, EvalCounts::new(14, 0, 0));
+        assert_eq!(next_budget.attempted(), 4);
+        assert_eq!(fit.x, checkpoint.status.x);
+        assert_eq!(fit.fx, checkpoint.status.fx);
+        assert_eq!(resumed.relative_volume, 0.0625);
+    }
+
+    #[test]
+    fn evaluation_limit_before_the_simplex_is_ready_returns_an_error() {
+        let budget = EvaluationBudget::new(2);
+        let result = NelderMead::<f64>::default().process(
+            &budget.value_only(&Constant),
+            &(),
+            [2.0, 4.0],
+            NelderMeadConfig::default(),
+            Callbacks::empty().with_terminator(MaxSteps(1)),
+        );
+        assert!(matches!(
+            result,
+            Err(GaneshError::EvaluationLimit { limit: 2 })
+        ));
+        assert_eq!(budget.attempted(), 2);
+    }
 
     #[test]
     fn nelder_mead_runs_with_f32_and_bounds() {
