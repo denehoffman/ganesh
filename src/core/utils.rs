@@ -1,9 +1,19 @@
 use crate::core::{
     LinearAlgebra, LinearSolve, Matrix, PseudoInverse, RandomScalar, RealScalar, Vector,
 };
+use crate::error::{GaneshError, GaneshResult};
 use fastrand::Rng;
 use parking_lot::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(crate) fn require_positive_finite<T: RealScalar>(value: T, name: &str) -> GaneshResult<()> {
+    if !value.is_finite() || value <= T::zero() {
+        return Err(GaneshError::ConfigError(format!(
+            "{name} must be finite and positive"
+        )));
+    }
+    Ok(())
+}
 
 /// Sample uniformly from `[lower, upper)` using a generic scalar representation.
 pub fn sample_uniform<T: RandomScalar>(lower: T, upper: T, rng: &mut Rng) -> T {

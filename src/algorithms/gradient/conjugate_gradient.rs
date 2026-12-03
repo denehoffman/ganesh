@@ -5,7 +5,7 @@ use crate::core::{
     Callbacks, LinearAlgebra, MaxSteps, MinimizationSummary, NalgebraProvider, RealScalar,
     SymmetricEigen, Vector,
 };
-use crate::error::{GaneshError, GaneshResult};
+use crate::error::GaneshResult;
 use crate::traits::{
     Algorithm, Gradient, LineSearch, LineSearchOutput, LineSearchStart, Status,
     SupportsParameterNames, Terminator, Transform, TransformedProblem,
@@ -39,11 +39,7 @@ impl<T: RealScalar> Default for ConjugateGradientGTerminator<T> {
 impl<T: RealScalar> ConjugateGradientGTerminator<T> {
     /// Construct a gradient terminator with a validated absolute tolerance.
     pub fn new(eps_abs: T) -> GaneshResult<Self> {
-        if eps_abs <= T::zero() {
-            return Err(GaneshError::ConfigError(
-                "eps_abs must be greater than 0".to_string(),
-            ));
-        }
+        crate::core::utils::require_positive_finite(eps_abs, "eps_abs")?;
         Ok(Self { eps_abs })
     }
 }

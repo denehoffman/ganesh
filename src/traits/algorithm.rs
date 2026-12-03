@@ -240,7 +240,7 @@ where
     Ok(current_step)
 }
 
-/// A trait for algorithm configs which can propagate parameter names into summaries.
+/// Optional parameter labels shared by algorithm configurations and summaries.
 pub trait SupportsParameterNames
 where
     Self: Sized,

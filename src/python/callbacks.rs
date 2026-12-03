@@ -1,7 +1,10 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use parking_lot::Mutex;
-use pyo3::{exceptions::PyTypeError, prelude::*};
+use pyo3::{
+    exceptions::{PyTypeError, PyValueError},
+    prelude::*,
+};
 
 use crate::{
     algorithms::{
@@ -23,13 +26,8 @@ use crate::{
 };
 
 fn positive(value: f64, name: &str) -> PyResult<()> {
-    if value.is_finite() && value > 0.0 {
-        Ok(())
-    } else {
-        Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "{name} must be finite and positive"
-        )))
-    }
+    crate::core::utils::require_positive_finite(value, name)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// Python-visible settings for Ganesh's maximum-step terminator.
@@ -160,7 +158,7 @@ macro_rules! tolerance_terminator {
             #[new]
             #[pyo3(signature = (*, eps_abs=$default))]
             fn new(eps_abs: f64) -> PyResult<Self> {
-                positive(eps_abs, "eps_abs")?;
+                <$rust>::new(eps_abs).map_err(|error| PyValueError::new_err(error.to_string()))?;
                 Ok(Self { eps_abs })
             }
         }

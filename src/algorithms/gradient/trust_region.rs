@@ -37,11 +37,7 @@ impl<T: RealScalar> Default for TrustRegionGTerminator<T> {
 impl<T: RealScalar> TrustRegionGTerminator<T> {
     /// Construct a gradient terminator with a validated absolute tolerance.
     pub fn new(eps_abs: T) -> GaneshResult<Self> {
-        if eps_abs <= T::zero() {
-            return Err(GaneshError::ConfigError(
-                "eps_abs must be greater than 0".to_string(),
-            ));
-        }
+        crate::core::utils::require_positive_finite(eps_abs, "eps_abs")?;
         Ok(Self { eps_abs })
     }
 }

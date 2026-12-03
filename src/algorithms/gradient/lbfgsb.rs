@@ -105,11 +105,7 @@ macro_rules! lbfgsb_terminator {
         impl<T: RealScalar> $name<T> {
             /// Construct the terminator with a validated absolute tolerance.
             pub fn new(eps_abs: T) -> GaneshResult<Self> {
-                if eps_abs <= T::zero() {
-                    return Err(GaneshError::ConfigError(
-                        "eps_abs must be greater than 0".to_string(),
-                    ));
-                }
+                crate::core::utils::require_positive_finite(eps_abs, "eps_abs")?;
                 Ok(Self { eps_abs })
             }
         }

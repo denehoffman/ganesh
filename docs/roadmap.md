@@ -47,8 +47,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Share line-search probe handling (§3.7, `d8bae5e`).
 - [x] Return matching Hager–Zhang step and evaluations at the iteration limit (§8.18).
 - [x] Handle invalid and unbounded backtracking step caps (§8.19).
-- [x] Add borrowed run snapshots, migrate the debug and progress observers, and simplify Python callback dispatch (§3.5).
-- [ ] Unify parameter validation and simplify closure-based objectives (§3.9–10).
+- [x] Add borrowed run snapshots, migrate the debug and progress observers, and simplify Python callback dispatch (§3.5, `d2abe70`).
+- [x] Share parameter-name setters and validate tolerances, sampler move mixtures, and chain retention in Rust and Python (§3.10).
+- [ ] Simplify closure-based objectives (§3.9).
 - [ ] Add a checked rectangular affine parameter map and reuse point-local transform derivatives (§9.2–3).
 
 ### New capabilities
