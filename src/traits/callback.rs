@@ -182,7 +182,44 @@ where
     }
 }
 
-/// A trait for all kinds of observers used in [`Algorithm`](`crate::traits::Algorithm`)s.
+/// The point in a run at which its status is observed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunPhase {
+    /// Initialization or checkpoint restore has reached a valid boundary.
+    Started,
+    /// A step has completed and passed the status invariant check.
+    Progress,
+    /// Postprocessing has finished and the final stop information is available.
+    Finished,
+}
+
+/// A read-only view of the current run, with the status borrowed for the duration of the callback.
+pub struct RunSnapshot<'a, S> {
+    /// The phase of the run.
+    pub phase: RunPhase,
+    /// The number of valid steps completed, including steps saved in a restored checkpoint.
+    pub completed_steps: usize,
+    /// The algorithm's current status, including any solver-specific progress information.
+    pub status: &'a S,
+}
+
+/// An observer that receives the run's phase, completed-step count, and borrowed status.
+///
+/// Cloneable closures can also be registered with
+/// [`Callbacks::with_run_observer`](crate::core::Callbacks::with_run_observer).
+pub trait RunObserver<S>: DynClone {
+    /// Observe a snapshot of the current run.
+    fn observe(&mut self, snapshot: RunSnapshot<'_, S>);
+}
+dyn_clone::clone_trait_object!(<S> RunObserver<S>);
+
+impl<S, F: FnMut(RunSnapshot<'_, S>) + Clone> RunObserver<S> for F {
+    fn observe(&mut self, snapshot: RunSnapshot<'_, S>) {
+        self(snapshot);
+    }
+}
+
+/// An observer for steps that needs access to the algorithm or its inputs.
 ///
 /// These can be implemented for different kinds of [`Algorithm`](`crate::traits::Algorithm`)s (`A`), problems (`P`), [`Status`](`crate::traits::Status`)es (`S`), and user data (`U`). This is the most restrictive type of callback and is not able to mutate any of its inputs aside from itself.
 pub trait Observer<A, P, S, U, E, C>: DynClone

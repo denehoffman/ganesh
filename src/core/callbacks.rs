@@ -1,8 +1,27 @@
-use crate::traits::{Algorithm, Observer, ProgressStatus, Status, StopReason, Terminator};
+use crate::traits::{
+    Algorithm, Observer, ProgressStatus, RunObserver, RunPhase, RunSnapshot, Status, StopReason,
+    Terminator,
+};
 use std::{
     fmt::{Debug, Write},
     ops::ControlFlow,
 };
+
+#[cold]
+fn notify_run_observers<S>(
+    observers: &mut [Box<dyn RunObserver<S>>],
+    phase: RunPhase,
+    completed_steps: usize,
+    status: &S,
+) {
+    for observer in observers {
+        observer.observe(RunSnapshot {
+            phase,
+            completed_steps,
+            status,
+        });
+    }
+}
 
 enum CallbackLike<A, P, S, U, E, C> {
     Terminator(Box<dyn Terminator<A, P, S, U, E, C>>),
@@ -47,9 +66,12 @@ where
     }
 }
 
-/// A set of [`Terminator`]s and/or [`Observer`]s which can be used as an input to [`Algorithm::process`].
+/// Termination policies and observers used by [`Algorithm::process`].
 #[derive(Clone)]
-pub struct Callbacks<A, P, S, U, E, C>(Vec<CallbackLike<A, P, S, U, E, C>>);
+pub struct Callbacks<A, P, S, U, E, C> {
+    callbacks: Vec<CallbackLike<A, P, S, U, E, C>>,
+    run_observers: Vec<Box<dyn RunObserver<S>>>,
+}
 impl<A, P, S, U, E, C> Callbacks<A, P, S, U, E, C>
 where
     A: Algorithm<P, S, U, E, Config = C>,
@@ -57,7 +79,10 @@ where
 {
     /// Create an empty set of callbacks.
     pub const fn empty() -> Self {
-        Self(Vec::new())
+        Self {
+            callbacks: Vec::new(),
+            run_observers: Vec::new(),
+        }
     }
 
     /// Return the set of [`Callbacks`] with an additional [`Terminator`] added.
@@ -65,7 +90,8 @@ where
     where
         T: Terminator<A, P, S, U, E, C> + 'static,
     {
-        self.0.push(CallbackLike::Terminator(Box::new(terminator)));
+        self.callbacks
+            .push(CallbackLike::Terminator(Box::new(terminator)));
         self
     }
 
@@ -74,7 +100,7 @@ where
     where
         T: Terminator<A, P, S, U, E, C> + 'static,
     {
-        self.0
+        self.callbacks
             .insert(0, CallbackLike::Terminator(Box::new(terminator)));
         self
     }
@@ -84,7 +110,8 @@ where
     where
         O: Observer<A, P, S, U, E, C> + 'static,
     {
-        self.0.push(CallbackLike::Observer(Box::new(observer)));
+        self.callbacks
+            .push(CallbackLike::Observer(Box::new(observer)));
         self
     }
 
@@ -93,16 +120,38 @@ where
     where
         O: Observer<A, P, S, U, E, C> + 'static,
     {
-        self.0.insert(0, CallbackLike::Observer(Box::new(observer)));
+        self.callbacks
+            .insert(0, CallbackLike::Observer(Box::new(observer)));
         self
+    }
+
+    /// Observe a valid start, each valid completed step, and the status after postprocessing.
+    ///
+    /// Progress is delivered after the step's termination checks, including when they stop
+    /// the run. The final snapshot is delivered before summarization. If initialization,
+    /// a step, or postprocessing returns an error, the run propagates it without a final snapshot.
+    /// Run observers are called in registration order.
+    pub fn with_run_observer(mut self, observer: impl RunObserver<S> + 'static) -> Self {
+        self.run_observers.push(Box::new(observer));
+        self
+    }
+
+    pub(crate) fn observe_run(&mut self, phase: RunPhase, completed_steps: usize, status: &S) {
+        if !self.run_observers.is_empty() {
+            notify_run_observers(&mut self.run_observers, phase, completed_steps, status);
+        }
     }
 
     /// Run the terminators' start checks in order, stopping at the first break.
     pub fn check_on_start(&mut self, next_step: usize, status: &mut S) -> ControlFlow<()> {
-        self.0.iter_mut().try_for_each(|callback| match callback {
-            CallbackLike::Terminator(terminator) => terminator.check_on_start(next_step, status),
-            CallbackLike::Observer(_) => ControlFlow::Continue(()),
-        })
+        self.callbacks
+            .iter_mut()
+            .try_for_each(|callback| match callback {
+                CallbackLike::Terminator(terminator) => {
+                    terminator.check_on_start(next_step, status)
+                }
+                CallbackLike::Observer(_) => ControlFlow::Continue(()),
+            })
     }
 
     /// Run the callbacks after a step in order, stopping at the first break.
@@ -115,7 +164,7 @@ where
         args: &U,
         config: &C,
     ) -> ControlFlow<()> {
-        if self.0.iter_mut().any(|callback| {
+        if self.callbacks.iter_mut().any(|callback| {
             callback
                 .callback(current_step, algorithm, problem, status, args, config)
                 .is_break()
@@ -170,10 +219,7 @@ where
     }
 }
 
-/// A debugging callback which prints out the step, status, and any user data at the current step
-/// in an algorithm.
-///
-/// # Usage:
+/// Prints the full status at the start, after each completed step, and after postprocessing.
 ///
 /// ```rust
 /// use ganesh::traits::*;
@@ -190,37 +236,26 @@ where
 ///         &(),
 ///         [2.3, 3.4],
 ///         config,
-///         NelderMead::default_callbacks().with_observer(DebugObserver),
+///         NelderMead::default_callbacks().with_run_observer(DebugObserver),
 ///     )
 ///     .unwrap();
-/// // ^ This will print debug messages for each step
 /// assert!(result.message.success());
 /// ```
 #[derive(Copy, Clone)]
 pub struct DebugObserver;
-impl<A, P, S, U, E, C> Observer<A, P, S, U, E, C> for DebugObserver
-where
-    A: Algorithm<P, S, U, E, Config = C>,
-    S: Status + Debug,
-    U: Debug,
-{
-    fn observe(
-        &mut self,
-        current_step: usize,
-        _algorithm: &A,
-        _problem: &P,
-        status: &S,
-        _args: &U,
-        _config: &C,
-    ) {
-        println!("Step: {}\n{:#?}", current_step, status);
+impl<S: Status + Debug> RunObserver<S> for DebugObserver {
+    fn observe(&mut self, snapshot: RunSnapshot<'_, S>) {
+        println!(
+            "{:?} ({} completed steps)\n{:#?}",
+            snapshot.phase, snapshot.completed_steps, snapshot.status
+        );
     }
 }
 
-/// A lightweight observer which prints a concise one-line progress update every `interval` steps.
+/// Prints a concise update at the start, every `interval` completed steps, and after postprocessing.
 ///
-/// The emitted line uses the format
-/// `step=<n> status=<status message>`.
+/// The step count includes steps from a restored checkpoint. Each line begins with
+/// `step=<n> phase=<phase>`, followed by the status's progress fields.
 #[derive(Clone)]
 pub struct ProgressObserver {
     interval: usize,
@@ -247,10 +282,6 @@ impl ProgressObserver {
     pub const fn emitted_lines(&self) -> usize {
         self.emitted_lines
     }
-
-    const fn should_emit(&self, current_step: usize) -> bool {
-        current_step.is_multiple_of(self.interval)
-    }
 }
 
 impl Default for ProgressObserver {
@@ -259,27 +290,22 @@ impl Default for ProgressObserver {
     }
 }
 
-impl<A, P, S, U, E, C> Observer<A, P, S, U, E, C> for ProgressObserver
-where
-    A: Algorithm<P, S, U, E, Config = C>,
-    S: ProgressStatus,
-{
-    fn observe(
-        &mut self,
-        current_step: usize,
-        _algorithm: &A,
-        _problem: &P,
-        status: &S,
-        _args: &U,
-        _config: &C,
-    ) {
-        if self.should_emit(current_step) {
-            self.line_buffer.clear();
-            let _ = write!(&mut self.line_buffer, "step={} ", current_step);
-            let _ = status.write_progress(&mut self.line_buffer);
-            println!("{}", self.line_buffer);
-            self.emitted_lines += 1;
+impl<S: ProgressStatus> RunObserver<S> for ProgressObserver {
+    fn observe(&mut self, snapshot: RunSnapshot<'_, S>) {
+        if snapshot.phase == RunPhase::Progress
+            && !snapshot.completed_steps.is_multiple_of(self.interval)
+        {
+            return;
         }
+        self.line_buffer.clear();
+        let _ = write!(
+            &mut self.line_buffer,
+            "step={} phase={:?} ",
+            snapshot.completed_steps, snapshot.phase
+        );
+        let _ = snapshot.status.write_progress(&mut self.line_buffer);
+        println!("{}", self.line_buffer);
+        self.emitted_lines += 1;
     }
 }
 
@@ -362,24 +388,46 @@ mod tests {
     fn progress_observer_formats_one_line_status() {
         let mut status = DummyStatus::default();
         status.set_message().step_with_message("EXPAND");
-        let mut line = String::new();
-        write!(&mut line, "step={} ", 7).unwrap();
-        status.write_progress(&mut line).unwrap();
+        let mut observer = ProgressObserver::default();
+        observer.observe(RunSnapshot {
+            phase: RunPhase::Progress,
+            completed_steps: 7,
+            status: &status,
+        });
 
-        assert_eq!(line, "step=7 status=Step: EXPAND");
+        assert_eq!(
+            observer.line_buffer,
+            "step=7 phase=Progress status=Step: EXPAND"
+        );
     }
 
     #[test]
     fn progress_observer_respects_interval() {
-        let observer = Rc::new(RefCell::new(ProgressObserver::new(2)));
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        let recorded = steps.clone();
+        let mut observer = ProgressObserver::new(2);
         let mut algorithm = DummyAlgorithm;
         let callbacks = Callbacks::empty()
             .with_terminator(MaxSteps(5))
-            .with_observer(observer.clone());
+            .with_run_observer(move |snapshot: RunSnapshot<'_, DummyStatus>| {
+                let event = (snapshot.phase, snapshot.completed_steps);
+                let emitted = observer.emitted_lines();
+                observer.observe(snapshot);
+                if observer.emitted_lines() > emitted {
+                    recorded.borrow_mut().push(event);
+                }
+            });
 
         algorithm.process(&(), &(), (), (), callbacks).unwrap();
 
-        assert_eq!(observer.borrow().interval(), 2);
-        assert_eq!(observer.borrow().emitted_lines(), 2);
+        assert_eq!(
+            *steps.borrow(),
+            [
+                (RunPhase::Started, 0),
+                (RunPhase::Progress, 2),
+                (RunPhase::Progress, 4),
+                (RunPhase::Finished, 5),
+            ]
+        );
     }
 }
