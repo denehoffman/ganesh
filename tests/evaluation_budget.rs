@@ -7,9 +7,11 @@ use std::{
 use ganesh::{
     algorithms::{
         gradient::{
-            GradientStatus, LBFGSBConfig, LBFGSBErrorMode, TrustRegion, TrustRegionConfig, LBFGSB,
+            Adam, AdamConfig, ConjugateGradient, ConjugateGradientConfig, GradientStatus,
+            LBFGSBConfig, LBFGSBErrorMode, TrustRegion, TrustRegionConfig, LBFGSB,
         },
         gradient_free::{DifferentialEvolution, DifferentialEvolutionConfig},
+        line_search::BacktrackingLineSearch,
         mcmc::{AIESConfig, AIESInit, AIES},
     },
     core::{
@@ -261,6 +263,75 @@ fn trust_region_propagates_budget_errors_without_a_model_or_in_a_fixed_step_run(
         *problem.calls.borrow(),
         ["value, gradient and hessian", "value"]
     );
+}
+
+#[test]
+fn conjugate_gradient_keeps_the_last_fit_when_the_line_search_is_interrupted() {
+    let budget = EvaluationBudget::new(6);
+    let problem = AnalyticQuadratic::default();
+    let search = BacktrackingLineSearch::default().with_rho(0.25).unwrap();
+    let fit = ConjugateGradient::<f64, _, _>::default()
+        .process(
+            &budget.with_derivatives(&problem),
+            &(),
+            [2.0],
+            ConjugateGradientConfig::<f64>::default().with_line_search(search),
+            Callbacks::empty().with_terminator(MaxSteps(2)),
+        )
+        .unwrap();
+
+    assert_eq!(fit.x.get(0), 1.0);
+    assert_eq!(fit.fx, 1.0);
+    assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+    assert_eq!(fit.message.completed_steps(), Some(1));
+    assert_eq!(fit.evals, EvalCounts::new(5, 3, 0));
+    assert!(matches!(
+        fit.uncertainty,
+        Uncertainty::Unavailable {
+            reason: UncertaintyFailure::EvaluationLimit
+        }
+    ));
+    assert_eq!(budget.attempted(), 6);
+    assert_eq!(
+        *problem.calls.borrow(),
+        [
+            "value and gradient",
+            "value",
+            "value",
+            "gradient",
+            "value",
+            "value"
+        ]
+    );
+}
+
+#[test]
+fn adam_and_conjugate_gradient_propagate_budget_errors_without_an_initial_fit() {
+    let budget = EvaluationBudget::new(0);
+    let problem = AnalyticQuadratic::default();
+    let objective = budget.with_derivatives(&problem);
+    let adam = Adam::<f64>::default().process(
+        &objective,
+        &(),
+        [2.0],
+        AdamConfig::default(),
+        Callbacks::empty().with_terminator(MaxSteps(1)),
+    );
+    let conjugate_gradient = ConjugateGradient::<f64>::default().process(
+        &objective,
+        &(),
+        [2.0],
+        ConjugateGradientConfig::default(),
+        Callbacks::empty().with_terminator(MaxSteps(1)),
+    );
+
+    for result in [adam, conjugate_gradient] {
+        assert!(matches!(
+            result,
+            Err(GaneshError::EvaluationLimit { limit: 0 })
+        ));
+    }
+    assert!(problem.calls.borrow().is_empty());
 }
 
 #[test]

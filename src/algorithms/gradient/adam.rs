@@ -245,14 +245,17 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let gradient = transformed.gradient(&self.x, args)?;
+        let gradient = match transformed.gradient(&self.x, args) {
+            Ok(gradient) => gradient,
+            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+        };
         status.evals.record_g();
         let one = T::one();
-        self.first_moment = self
+        let first_moment = self
             .first_moment
             .scale(config.beta_1)
             .add(&gradient.scale(one - config.beta_1));
-        self.second_moment = Vector::from_vec(
+        let second_moment: Vector<T, B> = Vector::from_vec(
             (0..gradient.len())
                 .map(|index| {
                     config.beta_2 * self.second_moment.get(index)
@@ -263,16 +266,23 @@ where
         let exponent = current_step.saturating_add(1).min(i32::MAX as usize) as i32;
         let alpha = config.alpha * (one - config.beta_2.powi(exponent)).sqrt()
             / (one - config.beta_1.powi(exponent));
-        self.x = Vector::from_vec(
+        let x_trial = Vector::from_vec(
             (0..self.x.len())
                 .map(|index| {
                     self.x.get(index)
-                        - alpha * self.first_moment.get(index)
-                            / (self.second_moment.get(index).sqrt() + config.epsilon)
+                        - alpha * first_moment.get(index)
+                            / (second_moment.get(index).sqrt() + config.epsilon)
                 })
                 .collect(),
         );
-        self.fx = transformed.evaluate(&self.x, args)?;
+        let f_trial = match transformed.evaluate(&x_trial, args) {
+            Ok(value) => value,
+            Err(error) => return status.stop_on_evaluation_limit(problem, error),
+        };
+        self.first_moment = first_moment;
+        self.second_moment = second_moment;
+        self.x = x_trial;
+        self.fx = f_trial;
         status.evals.record_f();
         status.set_position(transformed.to_external(&self.x), self.fx);
 
@@ -316,7 +326,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{core::MaxSteps, test_functions::Rosenbrock, traits::Bounds};
+    use crate::{
+        core::{EvalCounts, EvaluationBudget, MaxSteps, Uncertainty},
+        test_functions::Rosenbrock,
+        traits::{Bounds, StopReason},
+    };
     use approx::assert_relative_eq;
     use std::convert::Infallible;
 
@@ -339,6 +353,48 @@ mod tests {
     {
         fn gradient(&self, x: &Vector<T, B>, _: &()) -> Result<Vector<T, B>, Infallible> {
             Ok(x.scale(T::literal(2.0)))
+        }
+    }
+
+    #[test]
+    fn evaluation_limit_preserves_the_last_point_and_moments() {
+        let problem = GenericQuadratic;
+        let mut reference = Adam::<f64>::default();
+        reference
+            .process(
+                &problem,
+                &(),
+                [2.0],
+                AdamConfig::default(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+
+        // The second step is interrupted at its gradient or at its trial value.
+        for (limit, gradients) in [(3, 1), (4, 2)] {
+            let budget = EvaluationBudget::new(limit);
+            let mut solver = Adam::<f64>::default();
+            let fit = solver
+                .process(
+                    &budget.with_derivatives(&problem),
+                    &(),
+                    [2.0],
+                    AdamConfig::default(),
+                    Callbacks::empty().with_terminator(MaxSteps(2)),
+                )
+                .unwrap();
+
+            assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+            assert_eq!(fit.message.completed_steps(), Some(1));
+            assert_eq!(fit.evals, EvalCounts::new(2, gradients, 0));
+            assert!(matches!(fit.uncertainty, Uncertainty::NotRequested));
+            assert_eq!(fit.x, reference.x);
+            assert_eq!(fit.fx, reference.fx);
+            assert_eq!(solver.x, reference.x);
+            assert_eq!(solver.fx, reference.fx);
+            assert_eq!(solver.first_moment, reference.first_moment);
+            assert_eq!(solver.second_moment, reference.second_moment);
+            assert_eq!(budget.attempted(), limit);
         }
     }
 
