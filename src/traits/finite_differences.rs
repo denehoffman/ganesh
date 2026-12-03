@@ -17,20 +17,13 @@ use std::borrow::Cow;
 /// ```
 /// use ganesh::{
 ///     algorithms::gradient::{LBFGSBConfig, LBFGSB},
-///     traits::{Algorithm, BoundedFiniteDifferences, CostFunction},
+///     traits::{Algorithm, BoundedFiniteDifferences, Objective},
 ///     Vector,
 /// };
-/// use std::convert::Infallible;
 ///
-/// struct Quadratic;
-/// impl CostFunction for Quadratic {
-///     fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
-///         Ok((x.get(0) + 0.5).powi(2))
-///     }
-/// }
-///
+/// let quadratic = Objective::new(|x: &Vector, _: &()| (x.get(0) + 0.5).powi(2));
 /// let bounds = [(0.0, 1.0)];
-/// let objective = BoundedFiniteDifferences::new(&Quadratic, bounds)?;
+/// let objective = BoundedFiniteDifferences::new(&quadratic, bounds)?;
 /// let config = LBFGSBConfig::default().with_bounds(bounds)?;
 /// let fit = LBFGSB::<f64>::default()
 ///     .process_with_default_callbacks(&objective, &(), [0.0], config)?;

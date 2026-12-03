@@ -13,6 +13,54 @@ fn declarative_submodule_can_be_reexported_downstream() {
 }
 
 #[test]
+fn python_value_and_gradient_fit_through_a_typed_closure() {
+    use ganesh::{
+        algorithms::gradient::{ConjugateGradient, ConjugateGradientConfig},
+        python::{process_with_python_callbacks, PythonCallbackBundle},
+        traits::{Algorithm, ValueGradientObjective},
+        Vector,
+    };
+    use pyo3::{exceptions::PyZeroDivisionError, prelude::*};
+
+    Python::initialize();
+    let callback = Python::attach(|py| {
+        py.eval(
+            c"lambda x, target: ((x - target)**2, [2 * (x - target)]) if target > 0 else 1 / 0",
+            None,
+            None,
+        )
+        .unwrap()
+        .unbind()
+    });
+    let objective = ValueGradientObjective::try_new(move |x: &Vector, target: &f64| {
+        Python::attach(|py| {
+            let (value, gradient) = callback
+                .call1(py, (x.get(0), *target))?
+                .extract::<(f64, Vec<f64>)>(py)?;
+            Ok::<_, PyErr>((value, gradient.into()))
+        })
+    });
+
+    let fit = process_with_python_callbacks(
+        &mut ConjugateGradient::<f64>::default(),
+        &objective,
+        &2.0,
+        [-1.0].into(),
+        ConjugateGradientConfig::default(),
+        PythonCallbackBundle::new(ConjugateGradient::default_callbacks()),
+        |error| error,
+    )
+    .unwrap();
+    assert!(fit.message.success());
+    assert!((fit.x.get(0) - 2.0).abs() < 1e-5);
+
+    let error = ConjugateGradient::<f64>::default()
+        .process_default(&objective, &-1.0, [0.0])
+        .unwrap_err();
+    Python::attach(|py| assert!(error.is_instance_of::<PyZeroDivisionError>(py)));
+}
+
+#[test]
 fn rust_and_python_terminators_reject_invalid_absolute_tolerances() {
     use ganesh::{
         algorithms::gradient::{

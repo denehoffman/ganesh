@@ -9,6 +9,8 @@ pub type ValueGradientHessian<T, B> = (T, Vector<T, B>, Matrix<T, B>);
 pub type GradientHessian<T, B> = (Vector<T, B>, Matrix<T, B>);
 
 /// A scalar- and linear-algebra-generic objective function.
+///
+/// You can adapt a closure with [`crate::traits::Objective`] or [`crate::traits::ValueGradientObjective`].
 pub trait ScalarCostFunction<
     T: RealScalar = f64,
     B: LinearAlgebra<T> = NalgebraProvider,
