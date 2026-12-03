@@ -334,29 +334,33 @@ where
         evals.record_f();
         let rho = (self.f - f_trial) / predicted;
         let three_quarters = T::literal(0.75);
+        let step_norm = p.norm();
         let hits_boundary =
-            (p.norm() - self.radius).abs() <= T::literal(1e-12) * (T::one() + self.radius);
-        if rho < quarter {
-            self.radius = quarter * p.norm();
+            (step_norm - self.radius).abs() <= T::literal(1e-12) * (T::one() + self.radius);
+        let next_radius = if rho < quarter {
+            quarter * step_norm
         } else if rho > three_quarters && hits_boundary {
             let candidate = T::literal(2.0) * self.radius;
-            self.radius = if candidate < self.max_radius {
+            if candidate < self.max_radius {
                 candidate
             } else {
                 self.max_radius
-            };
-        }
+            }
+        } else {
+            self.radius
+        };
 
-        if rho > config.eta {
+        let accepted = rho > config.eta;
+        if accepted {
             let (gradient, hessian) = problem.gradient_with_hessian(&x_trial, args)?;
             evals.record_gh();
             self.x = x_trial;
             self.f = f_trial;
             self.g = gradient;
             self.h = hessian;
-            return Ok(true);
         }
-        Ok(false)
+        self.radius = next_radius;
+        Ok(accepted)
     }
 
     /// Run a fixed number of trust-region steps.
@@ -436,8 +440,15 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        if self.attempt_step(&transformed, args, config, &mut status.evals)? {
-            status.set_position(transformed.to_external(&self.x), self.f);
+        match self.attempt_step(&transformed, args, config, &mut status.evals) {
+            Ok(true) => status.set_position(transformed.to_external(&self.x), self.f),
+            Ok(false) => {}
+            Err(error) => {
+                let Some(limit) = problem.exhausted_evaluation_limit(&error) else {
+                    return Err(error);
+                };
+                status.message.stop_at_evaluation_limit(limit);
+            }
         }
         Ok(())
     }
@@ -497,10 +508,10 @@ where
 mod tests {
     use super::*;
     use crate::algorithms::gradient_free::{DifferentialEvolution, DifferentialEvolutionConfig};
-    use crate::core::MaxSteps;
     #[cfg(feature = "backend-ndarray")]
     use crate::core::NdArrayProvider;
-    use crate::traits::{Bounds, ScaleTransform};
+    use crate::core::{EvaluationBudget, MaxSteps};
+    use crate::traits::{Bounds, ScaleTransform, StopReason};
     use approx::assert_relative_eq;
     use std::convert::Infallible;
 
@@ -732,6 +743,31 @@ mod tests {
             assert_eq!(driven.evals, fixed.evals + EvalCounts::new(0, 0, 1));
             assert_eq!(driven.message.completed_steps(), Some(steps));
         }
+    }
+
+    #[test]
+    fn incomplete_trial_does_not_change_the_model_or_expand_the_radius() {
+        let budget = EvaluationBudget::new(2);
+        let problem = budget.with_derivatives(&Quadratic);
+        let mut solver = TrustRegion::<f64>::default();
+        let fit = solver
+            .process(
+                &problem,
+                &(),
+                [2.0],
+                TrustRegionConfig::default(),
+                Callbacks::empty().with_terminator(MaxSteps(1)),
+            )
+            .unwrap();
+
+        assert_eq!(solver.x, [2.0].into());
+        assert_eq!(solver.g, [4.0].into());
+        assert_eq!(solver.f, 4.0);
+        assert_eq!(solver.h.get(0, 0), 2.0);
+        assert_eq!(solver.radius, 1.0);
+        assert_eq!(fit.message.stop_reason(), Some(StopReason::EvaluationLimit));
+        assert_eq!(fit.message.completed_steps(), Some(0));
+        assert_eq!(budget.attempted(), 2);
     }
 
     #[test]
