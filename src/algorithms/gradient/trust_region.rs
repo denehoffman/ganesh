@@ -480,20 +480,12 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        Ok(MinimizationSummary {
-            bounds: config
-                .transform
-                .as_deref()
-                .and_then(|transform| transform.parameter_bounds())
-                .map(Vec::from),
-            parameter_names: config.parameter_names.clone(),
-            message: status.message.clone(),
-            x0: init.clone(),
-            x: status.x.clone(),
-            fx: status.fx,
-            evals: status.evals,
-            uncertainty: status.uncertainty.clone(),
-        })
+        Ok(status.to_summary(
+            init,
+            config.parameter_names.as_deref(),
+            config.transform.as_deref(),
+            status.uncertainty.clone(),
+        ))
     }
 
     fn reset(&mut self) {

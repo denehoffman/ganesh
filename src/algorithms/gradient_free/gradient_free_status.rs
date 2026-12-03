@@ -1,7 +1,10 @@
 use crate::{
-    core::{EvalCounts, LinearAlgebra, NalgebraProvider, RealScalar, Vector},
+    core::{
+        EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Uncertainty,
+        Vector,
+    },
     error::GaneshError,
-    traits::{ProgressStatus, Status, StatusMessage, StopReason},
+    traits::{ProgressStatus, Status, StatusMessage, StopReason, Transform},
 };
 use std::ops::ControlFlow;
 
@@ -89,6 +92,23 @@ where
         self.message.step();
         self.x = x;
         self.fx = fx;
+    }
+
+    pub(crate) fn to_summary(
+        &self,
+        initial: &Vector<T, B>,
+        parameter_names: Option<&[String]>,
+        transform: Option<&dyn Transform<T, B>>,
+    ) -> MinimizationSummary<T, B> {
+        MinimizationSummary::from_fit(
+            initial,
+            (&self.x, self.fx),
+            &self.message,
+            self.evals,
+            parameter_names,
+            transform,
+            Uncertainty::NotRequested,
+        )
     }
 }
 

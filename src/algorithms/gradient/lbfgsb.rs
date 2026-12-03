@@ -1127,16 +1127,14 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        Ok(MinimizationSummary {
-            bounds: config.bounds.clone(),
-            parameter_names: config.parameter_names.clone(),
-            message: status.message.clone(),
-            x0: init.clone(),
-            x: status.x.clone(),
-            fx: status.fx,
-            evals: status.evals,
-            uncertainty: status.uncertainty.clone(),
-        })
+        let mut summary = status.to_summary(
+            init,
+            config.parameter_names.as_deref(),
+            None,
+            status.uncertainty.clone(),
+        );
+        summary.bounds = config.bounds.clone();
+        Ok(summary)
     }
 
     fn reset(&mut self) {
@@ -1505,6 +1503,7 @@ mod tests {
             let mut config = LBFGSBConfig::<f64>::default()
                 .with_bounds([bounds, (-1.0, 1.0)])
                 .unwrap()
+                .with_parameter_names(["x", "y"])
                 .with_error_mode(LBFGSBErrorMode::Skip);
             if scale != 1.0 {
                 config = config
@@ -1523,6 +1522,14 @@ mod tests {
 
             assert_eq!(result.x0.to_vec(), vec![initial, 0.0]);
             assert_eq!(result.x.to_vec(), vec![expected, 0.0]);
+            assert_eq!(result.parameter_names.unwrap(), ["x", "y"]);
+            assert_eq!(
+                result.bounds.unwrap(),
+                [
+                    ScalarBound::Both(bounds.0, bounds.1),
+                    ScalarBound::Both(-1.0, 1.0)
+                ]
+            );
             assert_eq!(
                 result.fx,
                 ShiftedQuadratic.evaluate(&result.x, &()).unwrap()

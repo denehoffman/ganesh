@@ -1,10 +1,10 @@
 use crate::{
     core::{
-        EvalCounts, LinearAlgebra, Matrix, NalgebraProvider, RealScalar, SymmetricEigen,
-        Uncertainty, UncertaintyFailure, Vector,
+        EvalCounts, LinearAlgebra, Matrix, MinimizationSummary, NalgebraProvider, RealScalar,
+        SymmetricEigen, Uncertainty, UncertaintyFailure, Vector,
     },
     error::GaneshError,
-    traits::{ProgressStatus, Status, StatusMessage, StatusType, StopReason},
+    traits::{ProgressStatus, Status, StatusMessage, StatusType, StopReason, Transform},
 };
 use std::ops::ControlFlow;
 
@@ -98,6 +98,24 @@ where
         self.message.step();
         self.x = x;
         self.fx = fx;
+    }
+
+    pub(crate) fn to_summary(
+        &self,
+        initial: &Vector<T, B>,
+        parameter_names: Option<&[String]>,
+        transform: Option<&dyn Transform<T, B>>,
+        uncertainty: Uncertainty<T, B>,
+    ) -> MinimizationSummary<T, B> {
+        MinimizationSummary::from_fit(
+            initial,
+            (&self.x, self.fx),
+            &self.message,
+            self.evals,
+            parameter_names,
+            transform,
+            uncertainty,
+        )
     }
 
     pub(crate) fn estimate_uncertainty<E>(
