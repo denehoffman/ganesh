@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, ops::ControlFlow, sync::Arc};
+use std::{ops::ControlFlow, sync::Arc};
 
 use parking_lot::Mutex;
 use pyo3::{exceptions::PyTypeError, prelude::*};
@@ -19,10 +19,8 @@ use crate::{
         mcmc::AutocorrelationTerminator,
     },
     core::{Callbacks, DebugObserver, MaxSteps, ProgressObserver},
-    traits::{Algorithm, Observer, Status, Terminator},
+    traits::{Algorithm, Observer, RunObserver, Status, Terminator},
 };
-
-type AlgorithmTypes<A, P, S, U, E, C> = fn() -> (A, P, S, U, E, C);
 
 fn positive(value: f64, name: &str) -> PyResult<()> {
     if value.is_finite() && value > 0.0 {
@@ -62,7 +60,7 @@ impl From<PyMaxSteps> for MaxSteps {
     }
 }
 
-/// Python-visible settings for Ganesh's concise progress observer.
+/// Python-visible settings for ganesh's concise run progress observer.
 #[pyclass(name = "ProgressObserver", frozen, from_py_object)]
 #[derive(Clone, Copy, Debug)]
 pub struct PyProgressObserver {
@@ -94,7 +92,7 @@ impl From<PyProgressObserver> for ProgressObserver {
     }
 }
 
-/// Python-visible settings for Ganesh's verbose debugging observer.
+/// Python-visible settings for ganesh's verbose run observer.
 #[pyclass(name = "DebugObserver", frozen, from_py_object)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PyDebugObserver;
@@ -523,13 +521,21 @@ impl<S: Status> ToPyStatusSnapshot for S {}
 struct PythonCallable {
     callable: Arc<Py<PyAny>>,
     error: Arc<Mutex<Option<PyErr>>>,
+    expects_bool: bool,
 }
 
 impl PythonCallable {
-    fn call(&self, step: usize, status: &impl ToPyStatusSnapshot) -> PyResult<Py<PyAny>> {
+    fn call(&self, step: usize, status: &impl ToPyStatusSnapshot) -> PyResult<bool> {
         Python::attach(|py| {
             let snapshot = Py::new(py, status.to_python_snapshot(step))?;
-            self.callable.call1(py, (step, snapshot))
+            let value = self.callable.call1(py, (step, snapshot))?;
+            if self.expects_bool {
+                value.extract::<bool>(py).map_err(|error| {
+                    PyTypeError::new_err(format!("Python terminator must return bool: {error}"))
+                })
+            } else {
+                Ok(false)
+            }
         })
     }
 
@@ -541,55 +547,8 @@ impl PythonCallable {
     }
 }
 
-struct PythonObserver<A, P, S, U, E, C> {
-    inner: PythonCallable,
-    _types: PhantomData<AlgorithmTypes<A, P, S, U, E, C>>,
-}
-
-impl<A, P, S, U, E, C> Clone for PythonObserver<A, P, S, U, E, C> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            _types: PhantomData,
-        }
-    }
-}
-
-impl<A, P, S, U, E, C> Observer<A, P, S, U, E, C> for PythonObserver<A, P, S, U, E, C>
-where
-    A: Algorithm<P, S, U, E, Config = C> + 'static,
-    S: Status,
-{
-    fn observe(
-        &mut self,
-        current_step: usize,
-        _algorithm: &A,
-        _problem: &P,
-        status: &S,
-        _args: &U,
-        _config: &C,
-    ) {
-        if let Err(error) = self.inner.call(current_step, status) {
-            self.inner.record(error);
-        }
-    }
-}
-
-struct PythonTerminator<A, P, S, U, E, C> {
-    inner: PythonCallable,
-    _types: PhantomData<AlgorithmTypes<A, P, S, U, E, C>>,
-}
-
-impl<A, P, S, U, E, C> Clone for PythonTerminator<A, P, S, U, E, C> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            _types: PhantomData,
-        }
-    }
-}
-
-impl<A, P, S, U, E, C> Terminator<A, P, S, U, E, C> for PythonTerminator<A, P, S, U, E, C>
+// An observer can also stop the run when its Python call raises an exception.
+impl<A, P, S, U, E, C> Terminator<A, P, S, U, E, C> for PythonCallable
 where
     A: Algorithm<P, S, U, E, Config = C>,
     S: Status,
@@ -603,57 +562,13 @@ where
         _args: &U,
         _config: &C,
     ) -> ControlFlow<()> {
-        match self.inner.call(current_step, status) {
-            Ok(value) => Python::attach(|py| match value.extract::<bool>(py) {
-                Ok(true) => ControlFlow::Break(()),
-                Ok(false) => ControlFlow::Continue(()),
-                Err(error) => {
-                    self.inner.record(PyTypeError::new_err(format!(
-                        "Python terminator must return bool: {error}"
-                    )));
-                    ControlFlow::Break(())
-                }
-            }),
+        match self.call(current_step, status) {
+            Ok(false) if self.error.lock().is_none() => ControlFlow::Continue(()),
+            Ok(_) => ControlFlow::Break(()),
             Err(error) => {
-                self.inner.record(error);
+                self.record(error);
                 ControlFlow::Break(())
             }
-        }
-    }
-}
-
-struct ErrorTerminator<A, P, S, U, E, C> {
-    error: Arc<Mutex<Option<PyErr>>>,
-    _types: PhantomData<AlgorithmTypes<A, P, S, U, E, C>>,
-}
-
-impl<A, P, S, U, E, C> Clone for ErrorTerminator<A, P, S, U, E, C> {
-    fn clone(&self) -> Self {
-        Self {
-            error: self.error.clone(),
-            _types: PhantomData,
-        }
-    }
-}
-
-impl<A, P, S, U, E, C> Terminator<A, P, S, U, E, C> for ErrorTerminator<A, P, S, U, E, C>
-where
-    A: Algorithm<P, S, U, E, Config = C> + 'static,
-    S: Status,
-{
-    fn check_for_termination(
-        &mut self,
-        _current_step: usize,
-        _algorithm: &mut A,
-        _problem: &P,
-        _status: &mut S,
-        _args: &U,
-        _config: &C,
-    ) -> ControlFlow<()> {
-        if self.error.lock().is_some() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
         }
     }
 }
@@ -726,38 +641,30 @@ where
         self
     }
 
+    /// Append a Rust observer that receives run snapshots.
+    #[must_use]
+    pub fn with_run_observer(mut self, observer: impl RunObserver<S> + 'static) -> Self {
+        self.callbacks = self.callbacks.with_run_observer(observer);
+        self
+    }
+
     /// Append a Python observer with signature `(step, status) -> None`.
     #[must_use]
-    pub fn with_python_observer(mut self, observer: Py<PyAny>) -> Self {
-        let inner = PythonCallable {
-            callable: Arc::new(observer),
-            error: self.error.clone(),
-        };
-        self.callbacks = self.callbacks.with_observer(PythonObserver {
-            inner,
-            _types: PhantomData,
-        });
-        self.callbacks = self.callbacks.with_terminator(ErrorTerminator {
-            error: self.error.clone(),
-            _types: PhantomData,
-        });
-        self
+    pub fn with_python_observer(self, observer: Py<PyAny>) -> Self {
+        self.with_python_callable(observer, false)
     }
 
     /// Append a Python terminator with signature `(step, status) -> bool`.
     #[must_use]
-    pub fn with_python_terminator(mut self, terminator: Py<PyAny>) -> Self {
-        let inner = PythonCallable {
-            callable: Arc::new(terminator),
+    pub fn with_python_terminator(self, terminator: Py<PyAny>) -> Self {
+        self.with_python_callable(terminator, true)
+    }
+
+    fn with_python_callable(mut self, callable: Py<PyAny>, expects_bool: bool) -> Self {
+        self.callbacks = self.callbacks.with_terminator(PythonCallable {
+            callable: Arc::new(callable),
             error: self.error.clone(),
-        };
-        self.callbacks = self.callbacks.with_terminator(PythonTerminator {
-            inner,
-            _types: PhantomData,
-        });
-        self.callbacks = self.callbacks.with_terminator(ErrorTerminator {
-            error: self.error.clone(),
-            _types: PhantomData,
+            expects_bool,
         });
         self
     }

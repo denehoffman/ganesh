@@ -1,6 +1,6 @@
 use crate::{
     core::Callbacks,
-    traits::{Status, StopReason},
+    traits::{RunPhase, Status, StopReason},
 };
 use std::{convert::Infallible, ops::ControlFlow};
 
@@ -202,6 +202,7 @@ where
         (StopReason::InvalidState, current_step)
     } else {
         status.set_message().clear_run_stop();
+        callbacks.observe_run(RunPhase::Started, current_step, status);
         if algorithm.check_termination(status, config).is_break()
             || callbacks.check_on_start(current_step, status).is_break()
         {
@@ -213,7 +214,7 @@ where
                     break (StopReason::InvalidState, current_step);
                 }
                 let next_step = current_step.saturating_add(1);
-                if algorithm.check_termination(status, config).is_break()
+                let stopped = algorithm.check_termination(status, config).is_break()
                     || callbacks
                         .check_for_termination(
                             current_step,
@@ -223,8 +224,9 @@ where
                             args,
                             config,
                         )
-                        .is_break()
-                {
+                        .is_break();
+                callbacks.observe_run(RunPhase::Progress, next_step, status);
+                if stopped {
                     break (StopReason::Callback, next_step);
                 }
                 current_step = next_step;
@@ -234,6 +236,7 @@ where
     status.set_message().record_stop(fallback);
     algorithm.postprocessing(problem, status, args, config)?;
     status.set_message().record_completed_steps(completed_steps);
+    callbacks.observe_run(RunPhase::Finished, completed_steps, status);
     Ok(current_step)
 }
 
@@ -264,10 +267,11 @@ where
 mod tests {
     use super::*;
     use crate::{
-        core::{
-            AtomicAbortSignal, CheckpointOnSignal, CheckpointStore, MaxSteps, ProgressObserver,
+        core::{AtomicAbortSignal, CheckpointOnSignal, CheckpointStore, MaxSteps},
+        traits::{
+            AbortSignal, CheckpointableAlgorithm, RunSnapshot, StatusMessage, StatusType,
+            Terminator,
         },
-        traits::{AbortSignal, CheckpointableAlgorithm, StatusMessage, StatusType, Terminator},
     };
     use serde::{Deserialize, Serialize};
     use std::{cell::RefCell, convert::Infallible, ops::ControlFlow, rc::Rc};
@@ -396,16 +400,24 @@ mod tests {
             fail_after_initialize: false,
             fail_after_step: false,
         };
-        let observer = Rc::new(RefCell::new(ProgressObserver::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
         let callbacks = Callbacks::empty()
-            .with_observer(observer.clone())
+            .with_run_observer(move |snapshot: RunSnapshot<'_, InvariantStatus>| {
+                recorded
+                    .borrow_mut()
+                    .push((snapshot.phase, snapshot.completed_steps));
+            })
             .with_terminator(Rc::new(RefCell::new(MaxSteps(0))));
         let (steps, message) = algorithm.process(&(), &(), (), config, callbacks).unwrap();
 
         assert_eq!(steps, 0);
         assert_eq!(algorithm.initializations, 1);
         assert_eq!(algorithm.finalizations, 1);
-        assert_eq!(observer.borrow().emitted_lines(), 0);
+        assert_eq!(
+            *events.borrow(),
+            [(RunPhase::Started, 0), (RunPhase::Finished, 0)]
+        );
         assert_eq!(message.text(), Some("Maximum number of steps reached (0)"));
         assert_eq!(message.stop_reason(), Some(StopReason::StepLimit));
         assert_eq!(message.completed_steps(), Some(0));
@@ -420,15 +432,27 @@ mod tests {
         for (limit, new_steps) in [(0, 0), (3, 0), (4, 0), (5, 1), (6, 2)] {
             let mut algorithm = InvariantAlgorithm::default();
             let checkpoint = algorithm.checkpoint(&InvariantStatus::default(), 4);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let recorded = events.clone();
+            let callbacks = Callbacks::<_, _, InvariantStatus, _, _, _>::empty()
+                .with_terminator(MaxSteps(limit))
+                .with_run_observer(move |snapshot: RunSnapshot<'_, InvariantStatus>| {
+                    if snapshot.phase == RunPhase::Finished {
+                        assert_eq!(
+                            snapshot.status.message.stop_reason(),
+                            Some(StopReason::StepLimit)
+                        );
+                        assert_eq!(
+                            snapshot.status.message.completed_steps(),
+                            Some(snapshot.completed_steps)
+                        );
+                    }
+                    recorded
+                        .borrow_mut()
+                        .push((snapshot.phase, snapshot.completed_steps));
+                });
             let (steps, message) = algorithm
-                .process_from_checkpoint(
-                    &(),
-                    &(),
-                    (),
-                    config,
-                    &checkpoint,
-                    Callbacks::empty().with_terminator(MaxSteps(limit)),
-                )
+                .process_from_checkpoint(&(), &(), (), config, &checkpoint, callbacks)
                 .unwrap();
 
             assert_eq!(steps, new_steps, "budget {limit}");
@@ -436,6 +460,10 @@ mod tests {
             assert_eq!(algorithm.finalizations, 1);
             assert_eq!(message.stop_reason(), Some(StopReason::StepLimit));
             assert_eq!(message.completed_steps(), Some(4 + new_steps));
+            let mut expected = vec![(RunPhase::Started, 4)];
+            expected.extend((5..=4 + new_steps).map(|step| (RunPhase::Progress, step)));
+            expected.push((RunPhase::Finished, 4 + new_steps));
+            assert_eq!(*events.borrow(), expected);
             assert_eq!(
                 message.text_or_empty(),
                 format!("Maximum number of steps reached ({limit})")

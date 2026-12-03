@@ -6,9 +6,9 @@ pub use abort_signal::AbortSignal;
 pub mod algorithm;
 pub use algorithm::{Algorithm, SupportsParameterNames};
 
-/// Module containing the [`Observer`] and [`Terminator`] traits.
+/// Observers, run snapshots, and termination policies.
 pub mod callback;
-pub use callback::{Observer, Terminator};
+pub use callback::{Observer, RunObserver, RunPhase, RunSnapshot, Terminator};
 
 /// Module containing the [`CheckpointableAlgorithm`] trait.
 pub mod checkpoint;
