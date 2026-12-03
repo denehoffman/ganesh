@@ -3,7 +3,7 @@ use crate::{
         mcmc_diagnostics::diagnostics_from_chain, EvalCounts, LinearAlgebra, MCMCDiagnostics,
         Matrix, NalgebraProvider, RealScalar, Vector,
     },
-    traits::{ScalarBound, StatusMessage},
+    traits::{ScalarBound, StatusMessage, Transform},
     DVector,
 };
 use serde::Serialize;
@@ -239,6 +239,30 @@ pub struct MinimizationSummary<T: RealScalar = f64, B: LinearAlgebra<T> = Nalgeb
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> MinimizationSummary<T, B> {
+    pub(crate) fn from_fit(
+        initial: &Vector<T, B>,
+        fitted: (&Vector<T, B>, T),
+        message: &StatusMessage,
+        evals: EvalCounts,
+        parameter_names: Option<&[String]>,
+        transform: Option<&dyn Transform<T, B>>,
+        uncertainty: Uncertainty<T, B>,
+    ) -> Self {
+        let (x, fx) = fitted;
+        Self {
+            bounds: transform
+                .and_then(Transform::parameter_bounds)
+                .map(Vec::from),
+            parameter_names: parameter_names.map(Vec::from),
+            message: message.clone(),
+            x0: initial.clone(),
+            x: x.clone(),
+            fx,
+            evals,
+            uncertainty,
+        }
+    }
+
     /// Return the full-rank covariance in external parameter coordinates when available.
     /// Rank-deficient fits describe the resolved subspace in [`Self::uncertainty`].
     pub const fn covariance(&self) -> Option<&Matrix<T, B>> {
