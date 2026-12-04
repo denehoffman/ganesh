@@ -56,5 +56,8 @@ pub use multistart::{
     RestartBundle, RestartFactory, RestartPolicy,
 };
 
+/// Profile-likelihood scans using affine elimination and existing minimizers.
+pub mod profile;
+
 /// Utility functions.
 pub mod utils;
