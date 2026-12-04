@@ -7,95 +7,33 @@ use ganesh::{
 };
 use std::{convert::Infallible, sync::Arc};
 
-// Predictor and observed values from NIST StRD Misra1a and BoxBOD, respectively.
-// https://www.itl.nist.gov/div898/strd/nls/data/LINKS/DATA/Misra1a.dat
-const MISRA: [(f64, f64); 14] = [
-    (77.6, 10.07),
-    (114.9, 14.73),
-    (141.1, 17.94),
-    (190.8, 23.93),
-    (239.9, 29.61),
-    (289.0, 35.18),
-    (332.8, 40.02),
-    (378.4, 44.82),
-    (434.8, 50.76),
-    (477.3, 55.05),
-    (536.8, 61.01),
-    (593.1, 66.40),
-    (689.1, 75.47),
-    (760.0, 81.78),
-];
-// https://www.itl.nist.gov/div898/strd/nls/data/LINKS/DATA/BoxBOD.dat
-const BOX_BOD: [(f64, f64); 6] = [
-    (1.0, 109.0),
-    (2.0, 149.0),
-    (3.0, 149.0),
-    (5.0, 191.0),
-    (7.0, 213.0),
-    (10.0, 224.0),
-];
-
-fn exponential_model(
-    data: &[(f64, f64)],
-    start: [f64; 2],
-    analytic: bool,
-) -> ganesh::algorithms::least_squares::LeastSquaresSummary {
-    let problem = |p: &Vector, _: &()| {
-        let (a, b) = (p.get(0), p.get(1));
-        let mut residuals = Vec::with_capacity(data.len());
-        let mut jacobian = analytic.then(|| Matrix::zeros(data.len(), 2));
-        for (row, &(t, y)) in data.iter().enumerate() {
-            let exponent = -b * t;
-            let response = -exponent.exp_m1();
-            residuals.push(a.mul_add(response, -y));
-            if let Some(jacobian) = &mut jacobian {
-                jacobian.set(row, 0, response);
-                jacobian.set(row, 1, a * t * exponent.exp());
-            }
-        }
-        Ok::<_, Infallible>(ResidualEvaluation {
-            residuals: residuals.into(),
-            jacobian,
-        })
-    };
-    LevenbergMarquardt::default()
-        .process_default(&problem, &(), start)
-        .unwrap()
-}
+#[path = "../benches/fixtures/nist.rs"]
+mod nist;
 
 #[test]
 fn nist_reference_fits_converge_from_both_certified_starts() {
-    for (name, data, starts, expected, rss) in [
-        (
-            "Misra1a",
-            MISRA.as_slice(),
-            [[500.0, 0.0001], [250.0, 0.0005]],
-            [238.94212918, 0.00055015643181],
-            0.12455138894,
-        ),
-        (
-            "BoxBOD",
-            BOX_BOD.as_slice(),
-            [[1.0, 1.0], [100.0, 0.75]],
-            [213.80940889, 0.54723748542],
-            1168.0088766,
-        ),
-    ] {
-        for start in starts {
+    for fixture in nist::FIXTURES {
+        let name = fixture.name;
+        for start in fixture.starts {
             for analytic in [true, false] {
-                let result = exponential_model(data, start, analytic);
+                let problem =
+                    |x: &Vector, _: &()| Ok::<_, Infallible>(fixture.evaluate(x, analytic));
+                let result = LevenbergMarquardt::default()
+                    .process_default(&problem, &(), start)
+                    .unwrap();
                 assert!(
                     result.fit.message.success(),
                     "{name}, {start:?}, analytic {analytic}: {}",
                     result.fit
                 );
-                for (actual, expected) in result.fit.x.to_vec().into_iter().zip(expected) {
+                for (actual, expected) in result.fit.x.to_vec().into_iter().zip(fixture.parameters)
+                {
                     assert!(
                         (actual / expected - 1.0).abs() < 5e-6,
                         "{name}, {start:?}, analytic {analytic}: {actual} vs {expected}"
                     );
                 }
-                assert!((2.0 * result.fit.fx / rss - 1.0).abs() < 1e-8);
+                assert!((2.0 * result.fit.fx / fixture.rss - 1.0).abs() < 1e-8);
                 assert_eq!(result.jacobian_rank, 2);
             }
         }

@@ -52,7 +52,7 @@ The CSV records the first evaluated point to reach each of four gaps above the r
 
 ## Save a benchmark report
 
-You can build, run, and summarize either runner with [the report script](../../benches/report.py) and Python 3.11 or newer. Arguments after `--` go to the selected runner.
+You can build, run, and summarize a suite with [the report script](../../benches/report.py) and Python 3.11 or newer. Arguments after `--` go to the selected runner.
 
 ```sh
 python3 benches/report.py --output /tmp/ganesh-baseline -- --smoke
@@ -61,7 +61,19 @@ python3 benches/report.py --suite bbob --output /tmp/ganesh-bbob -- --smoke --se
 
 Use a new output directory for each run. It contains the raw `trials.csv`, a `summary.json` grouped by problem or BBOB function, dimension, solver, budget, and target, and a `metadata.json` with the revision, worktree status, lockfile and binary hashes, toolchain, machine, seeds, and command arguments. Build and runner time are measured separately. Individual trial timings include solver initialization and finalization.
 
-The summary records hit rate, stop counts, total calls, and the distribution of first-hit calls among successes. The expected runtime in value calls, `ert_value_calls`, sums first-hit calls for successful trials and all calls spent on misses, then divides by the number of hits. A target with zero hits has a null ERT. A trial can hit a target and later exhaust its budget, so stop counts and hit rates describe different outcomes. Timing and call distributions include the median and the nearest-rank 90th percentile. [COCO performance assessment](https://numbbo.github.io/coco-doc/perf-assessment/)
+The summary records hit rate, stop counts, total calls, and the distribution of first-hit calls among successes. Expected runtime (ERT) sums first-hit calls for successful trials and all calls spent on misses, then divides by the number of hits. A target with zero hits has a null ERT. A trial can hit a target and later exhaust its budget, so stop counts and hit rates describe different outcomes. Timing and call distributions include the median and the nearest-rank 90th percentile. [COCO performance assessment](https://numbbo.github.io/coco-doc/perf-assessment/)
+
+### NIST least squares and finite-box certification
+
+```sh
+python3 benches/report.py --suite nist --output /tmp/ganesh-nist
+python3 benches/report.py --suite certified --output /tmp/ganesh-certified
+python3 benches/report.py --suite certified --output /tmp/ganesh-certified-short -- --budget 31
+```
+
+The NIST runner fits Misra1a and BoxBOD from both published starts with analytic and numerical Jacobians. The first hit is the first residual callback whose RSS satisfies `abs(RSS / reference_RSS - 1) <= target`, including finite-difference probes. The raw rows record the relative RSS error, maximum relative parameter error, Jacobian calls, and Jacobian rank when a fit is available. [Misra1a](https://www.itl.nist.gov/div898/strd/nls/data/LINKS/DATA/Misra1a.dat) · [BoxBOD](https://www.itl.nist.gov/div898/strd/nls/data/LINKS/DATA/BoxBOD.dat)
+
+The certified runner enables the `certified` feature and uses a boundary quadratic, a double well, and a coupled quadratic. The first hit is the first completed search step whose enclosure of the global minimum is narrow enough. The raw rows include the final enclosure, the best sampled upper bound, separate box and singleton call counts, and peak pending boxes as a measure of frontier size. Both runners target `1e-2`, `1e-4`, and `1e-8`. You can override the defaults of 400 residual calls and 4,096 enclosure calls with `--budget N`. The summaries report ERT in the corresponding units. Objective timing measures time inside the model callbacks, including timer overhead, while solver timing covers the full run.
 
 ### First BBOB findings
 
