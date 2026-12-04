@@ -15,6 +15,9 @@ use fastrand::Rng;
 use std::collections::VecDeque;
 use std::{marker::PhantomData, ops::ControlFlow};
 
+mod batched;
+pub use batched::BatchedCMAES;
+
 #[derive(Clone, Debug)]
 struct Candidate<T, B>
 where
@@ -89,6 +92,14 @@ where
         }
         self.initial_sigma = sigma;
         Ok(self)
+    }
+
+    fn population_size(&self, dimension: usize) -> usize {
+        if self.population_size == 0 {
+            4 + (3.0 * (dimension as f64).ln()).floor() as usize
+        } else {
+            self.population_size.max(2)
+        }
     }
 
     /// Configure a coordinate transform or smooth bounds.
@@ -410,26 +421,36 @@ where
     }
 }
 
+trait CmaesState<T: RandomScalar, B: LinearAlgebra<T>> {
+    fn cmaes(&self) -> &CMAES<T, B>;
+}
+
+impl<T: RandomScalar, B: LinearAlgebra<T>> CmaesState<T, B> for CMAES<T, B> {
+    fn cmaes(&self) -> &Self {
+        self
+    }
+}
+
 macro_rules! cmaes_history_terminator {
     ($terminator:ty, |$algorithm:ident, $this:ident| $condition:expr, $message:literal, $reason:expr) => {
-        impl<T, B, P, U, E>
-            Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+        impl<A, T, B, P, U, E> Terminator<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
             for $terminator
         where
             T: RandomScalar,
             B: LinearAlgebra<T> + SymmetricEigen<T>,
-            P: CostFunction<T, B, U, E>,
+            A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>>
+                + CmaesState<T, B>,
         {
             fn check_for_termination(
                 &mut self,
                 _current_step: usize,
-                algorithm: &mut CMAES<T, B>,
+                algorithm: &mut A,
                 _problem: &P,
                 status: &mut GradientFreeStatus<T, B>,
                 _args: &U,
                 _config: &CMAESConfig<T, B>,
             ) -> ControlFlow<()> {
-                let $algorithm = algorithm;
+                let $algorithm = algorithm.cmaes();
                 let $this = self;
                 if $condition {
                     status.message.succeed_with_message($message);
@@ -475,22 +496,23 @@ cmaes_history_terminator!(
     StopReason::Converged
 );
 
-impl<T, B, P, U, E> Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+impl<A, T, B, P, U, E> Terminator<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
     for CMAESSigmaTerminator<T>
 where
     T: RandomScalar,
     B: LinearAlgebra<T> + SymmetricEigen<T>,
-    P: CostFunction<T, B, U, E>,
+    A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>> + CmaesState<T, B>,
 {
     fn check_for_termination(
         &mut self,
         _: usize,
-        algorithm: &mut CMAES<T, B>,
+        algorithm: &mut A,
         _: &P,
         status: &mut GradientFreeStatus<T, B>,
         _: &U,
         _: &CMAESConfig<T, B>,
     ) -> ControlFlow<()> {
+        let algorithm = algorithm.cmaes();
         let Some((values, _)) = algorithm.eigensystem() else {
             return ControlFlow::Continue(());
         };
@@ -512,22 +534,23 @@ where
     }
 }
 
-impl<T, B, P, U, E> Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+impl<A, T, B, P, U, E> Terminator<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
     for CMAESConditionCovTerminator<T>
 where
     T: RandomScalar,
     B: LinearAlgebra<T> + SymmetricEigen<T>,
-    P: CostFunction<T, B, U, E>,
+    A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>> + CmaesState<T, B>,
 {
     fn check_for_termination(
         &mut self,
         _: usize,
-        algorithm: &mut CMAES<T, B>,
+        algorithm: &mut A,
         _: &P,
         status: &mut GradientFreeStatus<T, B>,
         _: &U,
         _: &CMAESConfig<T, B>,
     ) -> ControlFlow<()> {
+        let algorithm = algorithm.cmaes();
         let Some((values, _)) = algorithm.eigensystem() else {
             return ControlFlow::Continue(());
         };
@@ -551,22 +574,23 @@ where
     }
 }
 
-impl<T, B, P, U, E> Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+impl<A, T, B, P, U, E> Terminator<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
     for CMAESTolXUpTerminator<T>
 where
     T: RandomScalar,
     B: LinearAlgebra<T> + SymmetricEigen<T>,
-    P: CostFunction<T, B, U, E>,
+    A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>> + CmaesState<T, B>,
 {
     fn check_for_termination(
         &mut self,
         _: usize,
-        algorithm: &mut CMAES<T, B>,
+        algorithm: &mut A,
         _: &P,
         status: &mut GradientFreeStatus<T, B>,
         _: &U,
         _: &CMAESConfig<T, B>,
     ) -> ControlFlow<()> {
+        let algorithm = algorithm.cmaes();
         let Some((values, _)) = algorithm.eigensystem() else {
             return ControlFlow::Continue(());
         };
@@ -587,22 +611,23 @@ where
     }
 }
 
-impl<T, B, P, U, E> Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+impl<A, T, B, P, U, E> Terminator<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
     for CMAESNoEffectAxisTerminator
 where
     T: RandomScalar,
     B: LinearAlgebra<T> + SymmetricEigen<T>,
-    P: CostFunction<T, B, U, E>,
+    A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>> + CmaesState<T, B>,
 {
     fn check_for_termination(
         &mut self,
         _: usize,
-        algorithm: &mut CMAES<T, B>,
+        algorithm: &mut A,
         _: &P,
         status: &mut GradientFreeStatus<T, B>,
         _: &U,
         _: &CMAESConfig<T, B>,
     ) -> ControlFlow<()> {
+        let algorithm = algorithm.cmaes();
         let Some((values, vectors)) = algorithm.eigensystem() else {
             return ControlFlow::Continue(());
         };
@@ -630,22 +655,23 @@ where
     }
 }
 
-impl<T, B, P, U, E> Terminator<CMAES<T, B>, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+impl<A, T, B, P, U, E> Terminator<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
     for CMAESNoEffectCoordTerminator
 where
     T: RandomScalar,
     B: LinearAlgebra<T> + SymmetricEigen<T>,
-    P: CostFunction<T, B, U, E>,
+    A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>> + CmaesState<T, B>,
 {
     fn check_for_termination(
         &mut self,
         _: usize,
-        algorithm: &mut CMAES<T, B>,
+        algorithm: &mut A,
         _: &P,
         status: &mut GradientFreeStatus<T, B>,
         _: &U,
         _: &CMAESConfig<T, B>,
     ) -> ControlFlow<()> {
+        let algorithm = algorithm.cmaes();
         for coordinate in 0..algorithm.mean.len() {
             let variance = algorithm.covariance.get(coordinate, coordinate);
             let variance = if variance > T::zero() {
@@ -675,32 +701,13 @@ where
     }
 }
 
-impl<T, B, P, U, E> Algorithm<P, GradientFreeStatus<T, B>, U, E> for CMAES<T, B>
+impl<T, B> CMAES<T, B>
 where
     T: RandomScalar,
-    B: LinearAlgebra<T> + SymmetricEigen<T>,
-    P: CostFunction<T, B, U, E>,
+    B: LinearAlgebra<T>,
 {
-    type Summary = MinimizationSummary<T, B>;
-    type Config = CMAESConfig<T, B>;
-    type Init = Vector<T, B>;
-
-    fn initialize(
-        &mut self,
-        problem: &P,
-        status: &mut GradientFreeStatus<T, B>,
-        args: &U,
-        init: &Self::Init,
-        config: &Self::Config,
-    ) -> Result<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.mean = match transformed.initial_position(init) {
-            Ok(position) => position,
-            Err(error) => {
-                status.reject_initial_geometry(init, error);
-                return Ok(());
-            }
-        };
+    fn initialize_search(&mut self, position: Vector<T, B>, config: &CMAESConfig<T, B>) {
+        self.mean = position;
         let dimension = self.mean.len();
         self.covariance = Matrix::identity(dimension);
         self.path_c = Vector::zeros(dimension);
@@ -708,11 +715,7 @@ where
         self.sigma = config.initial_sigma;
         self.initial_sigma = config.initial_sigma;
         self.generation = 0;
-        let lambda = if config.population_size == 0 {
-            4 + (3.0 * (dimension as f64).ln()).floor() as usize
-        } else {
-            config.population_size.max(2)
-        };
+        let lambda = config.population_size(dimension);
         self.population_size = lambda;
         self.best_history.clear();
         self.median_history.clear();
@@ -781,28 +784,22 @@ where
             })
             .collect();
         self.best_x = self.mean.clone();
-        self.best_fx = transformed.evaluate(&self.mean, args)?;
-        status.evals.record_f();
-        status.initialize(init.clone(), self.best_fx);
-        Ok(())
     }
 
-    fn step(
-        &mut self,
-        _current_step: usize,
-        problem: &P,
+    fn sampling_basis(
+        &self,
         status: &mut GradientFreeStatus<T, B>,
-        args: &U,
-        config: &Self::Config,
-    ) -> Result<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+    ) -> Option<(Vector<T, B>, Matrix<T, B>)>
+    where
+        B: SymmetricEigen<T>,
+    {
         let dimension = self.mean.len();
         let Some((eigenvalues, eigenvectors)) = self.covariance.symmetric_eigen() else {
             status
                 .set_message()
                 .fail_with_message("COVARIANCE EIGENDECOMPOSITION FAILED");
             status.message.set_stop_reason(StopReason::NumericalFailure);
-            return Ok(());
+            return None;
         };
         let clamped: Vector<T, B> = Vector::from_vec(
             (0..dimension)
@@ -816,34 +813,38 @@ where
                 })
                 .collect(),
         );
-        let lambda = if config.population_size == 0 {
-            4 + (3.0 * (dimension as f64).ln()).floor() as usize
-        } else {
-            config.population_size.max(2)
-        };
-        let mut population = Vec::with_capacity(lambda);
-        for _ in 0..lambda {
-            let normal: Vector<T, B> = Vector::from_vec(
-                (0..dimension)
-                    .map(|_| sample_standard_normal(&mut self.rng))
-                    .collect(),
-            );
-            let scaled: Vector<T, B> = Vector::from_vec(
-                (0..dimension)
-                    .map(|index| normal.get(index) * clamped.get(index).sqrt())
-                    .collect(),
-            );
-            let y = eigenvectors.mul_vec(&scaled);
-            let x = self.mean.add_scaled(&y, self.sigma);
-            let fx = match transformed.evaluate(&x, args) {
-                Ok(value) => value,
-                Err(error) => return stop_on_evaluation_limit(status, problem, error),
-            };
-            status.evals.record_f();
-            population.push(Candidate { x, y, fx });
-        }
+        Some((clamped, eigenvectors))
+    }
+
+    #[inline]
+    fn sample_candidate(
+        mean: &Vector<T, B>,
+        sigma: T,
+        clamped: &Vector<T, B>,
+        eigenvectors: &Matrix<T, B>,
+        rng: &mut Rng,
+    ) -> (Vector<T, B>, Vector<T, B>) {
+        let scaled: Vector<T, B> = Vector::from_vec(
+            (0..mean.len())
+                .map(|index| sample_standard_normal::<T>(rng) * clamped.get(index).sqrt())
+                .collect(),
+        );
+        let y = eigenvectors.mul_vec(&scaled);
+        let x = mean.add_scaled(&y, sigma);
+        (x, y)
+    }
+
+    fn update_generation(
+        &mut self,
+        population: &mut [Candidate<T, B>],
+        clamped: &Vector<T, B>,
+        eigenvectors: &Matrix<T, B>,
+    ) where
+        B: SymmetricEigen<T>,
+    {
+        let dimension = self.mean.len();
         population.sort_by(|left, right| left.fx.total_cmp(&right.fx));
-        self.record_generation_history(&population);
+        self.record_generation_history(population);
         if population[0].fx < self.best_fx {
             self.best_fx = population[0].fx;
             self.best_x = population[0].x.clone();
@@ -927,6 +928,89 @@ where
             }
             self.covariance = vectors.mul_mat(&diagonal).mul_mat(&vectors.transpose());
         }
+    }
+
+    fn reset_search(&mut self) {
+        self.mean = Vector::zeros(0);
+        self.covariance = Matrix::zeros(0, 0);
+        self.path_c = Vector::zeros(0);
+        self.path_sigma = Vector::zeros(0);
+        self.sigma = T::one();
+        self.initial_sigma = T::one();
+        self.population_size = 0;
+        self.generation = 0;
+        self.weights.clear();
+        self.best_history.clear();
+        self.median_history.clear();
+        self.recent_generation_values.clear();
+        self.best_x = Vector::zeros(0);
+        self.best_fx = T::infinity();
+    }
+}
+
+impl<T, B, P, U, E> Algorithm<P, GradientFreeStatus<T, B>, U, E> for CMAES<T, B>
+where
+    T: RandomScalar,
+    B: LinearAlgebra<T> + SymmetricEigen<T>,
+    P: CostFunction<T, B, U, E>,
+{
+    type Summary = MinimizationSummary<T, B>;
+    type Config = CMAESConfig<T, B>;
+    type Init = Vector<T, B>;
+
+    fn initialize(
+        &mut self,
+        problem: &P,
+        status: &mut GradientFreeStatus<T, B>,
+        args: &U,
+        init: &Self::Init,
+        config: &Self::Config,
+    ) -> Result<(), E> {
+        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+        let position = match transformed.initial_position(init) {
+            Ok(position) => position,
+            Err(error) => {
+                status.reject_initial_geometry(init, error);
+                return Ok(());
+            }
+        };
+        self.initialize_search(position, config);
+        self.best_fx = transformed.evaluate(&self.mean, args)?;
+        status.evals.record_f();
+        status.initialize(init.clone(), self.best_fx);
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        _current_step: usize,
+        problem: &P,
+        status: &mut GradientFreeStatus<T, B>,
+        args: &U,
+        config: &Self::Config,
+    ) -> Result<(), E> {
+        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+        let Some((clamped, eigenvectors)) = self.sampling_basis(status) else {
+            return Ok(());
+        };
+        let lambda = config.population_size(self.mean.len());
+        let mut population = Vec::with_capacity(lambda);
+        for _ in 0..lambda {
+            let (x, y) = Self::sample_candidate(
+                &self.mean,
+                self.sigma,
+                &clamped,
+                &eigenvectors,
+                &mut self.rng,
+            );
+            let fx = match transformed.evaluate(&x, args) {
+                Ok(value) => value,
+                Err(error) => return stop_on_evaluation_limit(status, problem, error),
+            };
+            status.evals.record_f();
+            population.push(Candidate { x, y, fx });
+        }
+        self.update_generation(&mut population, &clamped, &eigenvectors);
         status.set_position(transformed.to_external(&self.best_x), self.best_fx);
         Ok(())
     }
@@ -948,35 +1032,32 @@ where
     }
 
     fn reset(&mut self) {
-        self.mean = Vector::zeros(0);
-        self.covariance = Matrix::zeros(0, 0);
-        self.path_c = Vector::zeros(0);
-        self.path_sigma = Vector::zeros(0);
-        self.sigma = T::one();
-        self.initial_sigma = T::one();
-        self.population_size = 0;
-        self.generation = 0;
-        self.weights.clear();
-        self.best_history.clear();
-        self.median_history.clear();
-        self.recent_generation_values.clear();
-        self.best_x = Vector::zeros(0);
-        self.best_fx = T::infinity();
+        self.reset_search();
     }
 
     fn default_callbacks() -> Callbacks<Self, P, GradientFreeStatus<T, B>, U, E, Self::Config> {
-        Callbacks::empty()
-            .with_terminator(CMAESSigmaTerminator::default())
-            .with_terminator(CMAESNoEffectAxisTerminator)
-            .with_terminator(CMAESNoEffectCoordTerminator)
-            .with_terminator(CMAESConditionCovTerminator::default())
-            .with_terminator(CMAESEqualFunValuesTerminator)
-            .with_terminator(CMAESStagnationTerminator)
-            .with_terminator(CMAESTolXUpTerminator::default())
-            .with_terminator(CMAESTolFunTerminator::default())
-            .with_terminator(CMAESTolXTerminator::default())
-            .with_terminator(MaxSteps::default())
+        default_cmaes_callbacks()
     }
+}
+
+fn default_cmaes_callbacks<A, T, B, P, U, E>(
+) -> Callbacks<A, P, GradientFreeStatus<T, B>, U, E, CMAESConfig<T, B>>
+where
+    T: RandomScalar,
+    B: LinearAlgebra<T> + SymmetricEigen<T>,
+    A: Algorithm<P, GradientFreeStatus<T, B>, U, E, Config = CMAESConfig<T, B>> + CmaesState<T, B>,
+{
+    Callbacks::empty()
+        .with_terminator(CMAESSigmaTerminator::default())
+        .with_terminator(CMAESNoEffectAxisTerminator)
+        .with_terminator(CMAESNoEffectCoordTerminator)
+        .with_terminator(CMAESConditionCovTerminator::default())
+        .with_terminator(CMAESEqualFunValuesTerminator)
+        .with_terminator(CMAESStagnationTerminator)
+        .with_terminator(CMAESTolXUpTerminator::default())
+        .with_terminator(CMAESTolFunTerminator::default())
+        .with_terminator(CMAESTolXTerminator::default())
+        .with_terminator(MaxSteps::default())
 }
 
 #[cfg(test)]
