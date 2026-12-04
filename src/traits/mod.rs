@@ -37,6 +37,10 @@ pub use affine::{AffineMap, AffineObjective};
 pub mod least_squares;
 pub use least_squares::{LeastSquaresProblem, ResidualEvaluation};
 
+/// Candidate and objective interfaces for batched evaluations.
+pub mod batch;
+pub use batch::{BatchCandidate, BatchCandidateId, BatchCostFunction, BatchScore};
+
 /// Module containing various line-search methods.
 pub mod linesearch;
 pub use linesearch::{LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};

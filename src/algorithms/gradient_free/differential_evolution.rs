@@ -17,6 +17,9 @@ use crate::{
     core::MaxSteps,
 };
 
+mod batched;
+pub use batched::BatchedDifferentialEvolution;
+
 /// Compact result returned by fixed-step convenience runs.
 #[derive(Clone, Debug)]
 pub struct MinimizationResult<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
@@ -131,6 +134,14 @@ where
         self.transform = Some(Box::new(transform));
         self
     }
+
+    fn population_size(&self, dimension: usize) -> usize {
+        if self.population_size == 0 {
+            (10 * dimension).max(4)
+        } else {
+            self.population_size.max(4)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -186,29 +197,79 @@ where
         }
     }
 
-    fn sample_offset(&mut self, dim: usize, scale: T) -> Vector<T, B> {
+    fn sample_offset(rng: &mut Rng, dim: usize, scale: T) -> Vector<T, B> {
         let two = T::literal(2.0);
         Vector::<T, B>::from_vec(
             (0..dim)
-                .map(|_| T::random_unit(&mut self.rng).mul_add(two * scale, -scale))
+                .map(|_| T::random_unit(rng).mul_add(two * scale, -scale))
                 .collect(),
         )
     }
 
-    fn choose_distinct_indices(&mut self, population_size: usize, target: usize) -> [usize; 3] {
-        let mut a = self.rng.usize(0..population_size);
+    fn choose_distinct_indices(rng: &mut Rng, population_size: usize, target: usize) -> [usize; 3] {
+        let mut a = rng.usize(0..population_size);
         while a == target {
-            a = self.rng.usize(0..population_size);
+            a = rng.usize(0..population_size);
         }
-        let mut b = self.rng.usize(0..population_size);
+        let mut b = rng.usize(0..population_size);
         while b == target || b == a {
-            b = self.rng.usize(0..population_size);
+            b = rng.usize(0..population_size);
         }
-        let mut c = self.rng.usize(0..population_size);
+        let mut c = rng.usize(0..population_size);
         while c == target || c == a || c == b {
-            c = self.rng.usize(0..population_size);
+            c = rng.usize(0..population_size);
         }
         [a, b, c]
+    }
+
+    #[inline]
+    fn trial(
+        population: &[Candidate<T, B>],
+        rng: &mut Rng,
+        index: usize,
+        dimension: usize,
+        config: &DifferentialEvolutionConfig<T, B>,
+    ) -> Vector<T, B> {
+        let [a, b, c] = Self::choose_distinct_indices(rng, population.len(), index);
+        let forced_index = rng.usize(0..dimension);
+        let [a, b, c] = [&population[a].x, &population[b].x, &population[c].x];
+        let target = &population[index].x;
+        Vector::from_vec(
+            (0..dimension)
+                .map(|coordinate| {
+                    if coordinate == forced_index
+                        || T::random_unit(rng) < config.crossover_probability
+                    {
+                        a.get(coordinate)
+                            + (b.get(coordinate) - c.get(coordinate)) * config.differential_weight
+                    } else {
+                        target.get(coordinate)
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    fn accepts(&self, index: usize, fx: T) -> bool {
+        let parent_fx = self.population[index].fx;
+        fx.is_finite() && (!parent_fx.is_finite() || fx <= parent_fx)
+    }
+
+    fn set_trial(&mut self, index: usize, trial: Candidate<T, B>) {
+        if !self.best.fx.is_finite() || trial.fx < self.best.fx {
+            self.best = trial.clone();
+        }
+        self.population[index] = trial;
+    }
+
+    fn push_initial(&mut self, candidate: Candidate<T, B>) {
+        if self.population.is_empty()
+            || (candidate.fx.is_finite()
+                && (!self.best.fx.is_finite() || candidate.fx < self.best.fx))
+        {
+            self.best = candidate.clone();
+        }
+        self.population.push(candidate);
     }
 
     fn initialize_population<P, U, E>(
@@ -221,32 +282,26 @@ where
     where
         P: CostFunction<T, B, U, E>,
     {
-        let pop_size = if config.population_size == 0 {
-            (10 * init.len()).max(4)
-        } else {
-            config.population_size.max(4)
-        };
+        let pop_size = config.population_size(init.len());
         self.population.clear();
         self.population.reserve(pop_size);
 
-        self.best = Candidate {
+        self.push_initial(Candidate {
             fx: problem.evaluate(&init, args)?,
             x: init.clone(),
-        };
-        self.population.push(self.best.clone());
+        });
 
         for _ in 1..pop_size {
-            let x = init.add(&self.sample_offset(init.len(), config.initial_scale));
+            let x = init.add(&Self::sample_offset(
+                &mut self.rng,
+                init.len(),
+                config.initial_scale,
+            ));
             let candidate = Candidate {
                 fx: problem.evaluate(&x, args)?,
                 x,
             };
-            if candidate.fx.is_finite()
-                && (!self.best.fx.is_finite() || candidate.fx < self.best.fx)
-            {
-                self.best = candidate.clone();
-            }
-            self.population.push(candidate);
+            self.push_initial(candidate);
         }
         Ok(())
     }
@@ -264,40 +319,27 @@ where
         let dimension = self.best.x.len();
         let mut accepted = Vec::new();
         for index in 0..self.population.len() {
-            let [a, b, c] = self.choose_distinct_indices(self.population.len(), index);
-            let forced_index = self.rng.usize(0..dimension);
-            let trial_x = Vector::from_vec(
-                (0..dimension)
-                    .map(|coordinate| {
-                        if coordinate == forced_index
-                            || T::random_unit(&mut self.rng) < config.crossover_probability
-                        {
-                            self.population[a].x.get(coordinate)
-                                + (self.population[b].x.get(coordinate)
-                                    - self.population[c].x.get(coordinate))
-                                    * config.differential_weight
-                        } else {
-                            self.population[index].x.get(coordinate)
-                        }
-                    })
-                    .collect(),
-            );
+            let trial_x = Self::trial(&self.population, &mut self.rng, index, dimension, config);
             let fx = problem.evaluate(&trial_x, args)?;
             evals.record_f();
-            let parent_fx = self.population[index].fx;
-            if fx.is_finite() && (!parent_fx.is_finite() || fx <= parent_fx) {
+            if self.accepts(index, fx) {
                 accepted.push((index, Candidate { x: trial_x, fx }));
             }
         }
 
         // Every trial uses the previous generation. Publish accepted replacements together.
         for (index, trial) in accepted {
-            if !self.best.fx.is_finite() || trial.fx < self.best.fx {
-                self.best = trial.clone();
-            }
-            self.population[index] = trial;
+            self.set_trial(index, trial);
         }
         Ok(())
+    }
+
+    fn clear_population(&mut self) {
+        self.population.clear();
+        self.best = Candidate {
+            x: Vector::zeros(0),
+            fx: T::zero(),
+        };
     }
 
     /// Run a fixed number of differential evolution generations.
@@ -419,11 +461,7 @@ where
     }
 
     fn reset(&mut self) {
-        self.population.clear();
-        self.best = Candidate {
-            x: Vector::zeros(0),
-            fx: T::zero(),
-        };
+        self.clear_population();
     }
 
     fn default_callbacks() -> Callbacks<Self, P, GradientFreeStatus<T, B>, U, E, Self::Config> {
