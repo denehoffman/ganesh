@@ -62,8 +62,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Report evaluation-to-target statistics and repeatable metadata for the baseline and multi-seed BBOB runs (§5.1, `3490151`).
 - [x] Extend the quality benchmark report to NIST least-squares and finite-box certification fixtures (§5.1, `8fb8ba8`).
 - [x] Add deterministic parallel fixed restarts with a caller-owned Rayon pool and shared cancellation (§5.2, `af8c3bf`).
-- [x] Add batched differential evolution with checked generation responses and whole-batch budgets (§5.3).
-- [ ] Extend batch evaluation to a second solver before designing the public ask/tell interface (§5.3).
+- [x] Add batched differential evolution with checked generation responses and whole-batch budgets (§5.3, `d421b3d`).
+- [x] Add batched CMA-ES with the same response and budget handling and verify agreement with serial CMA-ES (§5.3).
+- [ ] Design a public ask/tell interface using the shared behavior from the two batched solvers (§5.3).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order

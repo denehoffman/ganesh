@@ -25,6 +25,8 @@ pub use eval_counts::EvalCounts;
 pub mod evaluation_budget;
 pub use evaluation_budget::{BudgetedGradientObjective, BudgetedObjective, EvaluationBudget};
 
+pub(crate) mod batch;
+
 /// Scalar support shared by current and future generic optimizer APIs.
 pub mod scalar;
 pub use scalar::{RandomScalar, RealScalar};

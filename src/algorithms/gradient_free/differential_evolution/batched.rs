@@ -1,9 +1,9 @@
 use super::{Candidate, DifferentialEvolution, DifferentialEvolutionConfig};
 use crate::{
     algorithms::gradient_free::GradientFreeStatus,
-    core::{Callbacks, EvalCounts, EvaluationBudget, MaxSteps, MinimizationSummary},
+    core::{batch::BatchEvaluator, Callbacks, EvaluationBudget, MaxSteps, MinimizationSummary},
     error::{GaneshError, GaneshResult},
-    traits::{Algorithm, BatchCandidate, BatchCandidateId, BatchCostFunction, TransformedProblem},
+    traits::{Algorithm, BatchCostFunction, TransformedProblem},
     LinearAlgebra, NalgebraProvider, RandomScalar, Vector,
 };
 use std::sync::Arc;
@@ -43,8 +43,7 @@ where
     B: LinearAlgebra<T>,
 {
     inner: DifferentialEvolution<T, B>,
-    next_generation: usize,
-    budget: Option<Arc<EvaluationBudget>>,
+    evaluator: BatchEvaluator,
 }
 
 impl<T: RandomScalar, B: LinearAlgebra<T>> Default for BatchedDifferentialEvolution<T, B> {
@@ -58,8 +57,7 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> BatchedDifferentialEvolution<T, B> {
     pub fn new(seed: Option<u64>) -> Self {
         Self {
             inner: DifferentialEvolution::new(seed),
-            next_generation: 0,
-            budget: None,
+            evaluator: BatchEvaluator::default(),
         }
     }
 
@@ -71,85 +69,8 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> BatchedDifferentialEvolution<T, B> {
     /// Every dispatched candidate counts as one requested evaluation, even if the callback
     /// fails or returns an invalid response.
     pub fn with_evaluation_budget(mut self, budget: Arc<EvaluationBudget>) -> Self {
-        self.budget = Some(budget);
+        self.evaluator.set_budget(budget);
         self
-    }
-
-    fn score<P, U, E>(
-        &mut self,
-        problem: &P,
-        args: &U,
-        points: &[Vector<T, B>],
-        config: &DifferentialEvolutionConfig<T, B>,
-        evals: &mut EvalCounts,
-    ) -> GaneshResult<Vec<T>, E>
-    where
-        P: BatchCostFunction<T, B, U, E>,
-    {
-        let generation = self.next_generation;
-        let next_generation = generation.checked_add(1).ok_or_else(|| {
-            GaneshError::ConfigError("differential evolution generation ID exhausted".into())
-        })?;
-        if let Some(budget) = &self.budget {
-            budget.reserve_batch(points.len())?;
-        }
-        let external = config.transform.as_ref().map(|transform| {
-            points
-                .iter()
-                .map(|point| transform.to_external(point))
-                .collect::<Vec<_>>()
-        });
-        let request: Vec<_> = external
-            .as_deref()
-            .unwrap_or(points)
-            .iter()
-            .enumerate()
-            .map(|(index, x)| BatchCandidate {
-                id: BatchCandidateId { generation, index },
-                x,
-            })
-            .collect();
-        self.next_generation = next_generation;
-        evals.record_many_f(request.len());
-        let scores = problem
-            .evaluate_batch(&request, args)
-            .map_err(GaneshError::Evaluation)?;
-        if scores.len() != request.len() {
-            return Err(GaneshError::ConfigError(format!(
-                "generation {generation} expected {} scores, received {}",
-                request.len(),
-                scores.len(),
-            )));
-        }
-
-        let mut ordered = vec![None; scores.len()];
-        for score in scores {
-            let id = score.id;
-            let Some(slot) = ordered
-                .get_mut(id.index)
-                .filter(|_| id.generation == generation)
-            else {
-                return Err(GaneshError::ConfigError(format!(
-                    "unexpected candidate {id:?} in generation {generation}"
-                )));
-            };
-            if slot.replace(score.fx).is_some() {
-                return Err(GaneshError::ConfigError(format!(
-                    "duplicate score for candidate {id:?}"
-                )));
-            }
-        }
-        ordered
-            .into_iter()
-            .enumerate()
-            .map(|(index, score)| {
-                score.ok_or_else(|| {
-                    GaneshError::ConfigError(format!(
-                        "missing score for candidate {index} in generation {generation}"
-                    ))
-                })
-            })
-            .collect()
     }
 }
 
@@ -192,7 +113,13 @@ where
                 config.initial_scale,
             )));
         }
-        let values = self.score(problem, args, &points, config, &mut status.evals)?;
+        let values = self.evaluator.score(
+            problem,
+            args,
+            &points,
+            config.transform.as_deref(),
+            &mut status.evals,
+        )?;
         self.inner.rng = rng;
         self.inner.population.clear();
         self.inner.population.reserve(population_size);
@@ -232,7 +159,13 @@ where
                 )
             })
             .collect();
-        let values = match self.score(problem, args, &points, config, &mut status.evals) {
+        let values = match self.evaluator.score(
+            problem,
+            args,
+            &points,
+            config.transform.as_deref(),
+            &mut status.evals,
+        ) {
             Err(GaneshError::EvaluationLimit { limit }) => {
                 status.message.stop_at_evaluation_limit(limit);
                 return Ok(());

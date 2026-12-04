@@ -19,7 +19,7 @@ pub use simulated_annealing::{
 /// CMA-ES minimization.
 pub mod cmaes;
 pub use cmaes::{
-    CMAESConditionCovTerminator, CMAESConfig, CMAESEqualFunValuesTerminator,
+    BatchedCMAES, CMAESConditionCovTerminator, CMAESConfig, CMAESEqualFunValuesTerminator,
     CMAESNoEffectAxisTerminator, CMAESNoEffectCoordTerminator, CMAESSigmaTerminator,
     CMAESStagnationTerminator, CMAESTolFunTerminator, CMAESTolXTerminator, CMAESTolXUpTerminator,
     CMAES,
