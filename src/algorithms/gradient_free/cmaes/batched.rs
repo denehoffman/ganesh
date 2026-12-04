@@ -1,11 +1,15 @@
 use super::{default_cmaes_callbacks, CMAESConfig, Candidate, CmaesState, CMAES};
 use crate::{
     algorithms::gradient_free::GradientFreeStatus,
-    core::{batch::BatchEvaluator, Callbacks, EvaluationBudget, MinimizationSummary},
+    core::{
+        batch::{BatchEvaluator, BatchRun, BatchSearch, Proposal},
+        Callbacks, EvaluationBudget, MinimizationSummary,
+    },
     error::{GaneshError, GaneshResult},
-    traits::{Algorithm, BatchCostFunction, StopReason, TransformedProblem},
+    traits::{Algorithm, AskTell, BatchCostFunction, StopReason, Transform, TransformedProblem},
     LinearAlgebra, Matrix, NalgebraProvider, RandomScalar, SymmetricEigen, Vector,
 };
+use fastrand::Rng;
 use std::sync::Arc;
 
 /// Full-covariance CMA-ES with one objective callback per generation.
@@ -73,6 +77,17 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> BatchedCMAES<T, B> {
     }
 }
 
+impl<T: RandomScalar, B: LinearAlgebra<T> + SymmetricEigen<T>> BatchedCMAES<T, B> {
+    /// Start a run whose objective evaluations you schedule with [`AskTell`].
+    pub fn ask_tell(
+        &mut self,
+        initial: impl Into<Vector<T, B>>,
+        config: CMAESConfig<T, B>,
+    ) -> impl AskTell<T, B> + Send + '_ {
+        BatchRun::new(self, initial.into(), config)
+    }
+}
+
 impl<T: RandomScalar, B: LinearAlgebra<T>> CmaesState<T, B> for BatchedCMAES<T, B> {
     fn cmaes(&self) -> &CMAES<T, B> {
         &self.inner
@@ -97,30 +112,7 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> GaneshResult<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let position = match transformed.initial_position(init) {
-            Ok(position) => position,
-            Err(error) => {
-                status.reject_initial_geometry(init, error);
-                return Ok(());
-            }
-        };
-        let scores = self.evaluator.score(
-            problem,
-            args,
-            std::slice::from_ref(&position),
-            config.transform.as_deref(),
-            &mut status.evals,
-        )?;
-        let [value] = scores.as_slice() else {
-            return Err(GaneshError::ConfigError(
-                "CMA-ES initialization needs one score".into(),
-            ));
-        };
-        self.inner.initialize_search(position, config);
-        self.inner.best_fx = *value;
-        status.initialize(init.clone(), *value);
-        Ok(())
+        self.run_batch(problem, args, Some(init), status, config)
     }
 
     fn step(
@@ -131,62 +123,7 @@ where
         args: &U,
         config: &Self::Config,
     ) -> GaneshResult<(), E> {
-        if self.inner.mean.is_empty() {
-            return Err(GaneshError::ConfigError(
-                "batched CMA-ES needs an initialized search".into(),
-            ));
-        }
-        let Some((clamped, eigenvectors)) = self.inner.sampling_basis(status) else {
-            return Ok(());
-        };
-        let mut rng = self.inner.rng.clone();
-        let lambda = self.inner.population_size;
-        let (points, steps): (Vec<_>, Vec<_>) = (0..lambda)
-            .map(|_| {
-                CMAES::sample_candidate(
-                    &self.inner.mean,
-                    self.inner.sigma,
-                    &clamped,
-                    &eigenvectors,
-                    &mut rng,
-                )
-            })
-            .unzip();
-        let values = match self.evaluator.score(
-            problem,
-            args,
-            &points,
-            config.transform.as_deref(),
-            &mut status.evals,
-        ) {
-            Err(GaneshError::EvaluationLimit { limit }) => {
-                status.message.stop_at_evaluation_limit(limit);
-                return Ok(());
-            }
-            result => result?,
-        };
-        if values.iter().any(|value| !value.is_finite()) {
-            status
-                .message
-                .fail_with_message("CMA-ES GENERATION CONTAINS NONFINITE SCORES");
-            status.message.set_stop_reason(StopReason::NumericalFailure);
-            return Ok(());
-        }
-        let mut population: Vec<_> = points
-            .into_iter()
-            .zip(steps)
-            .zip(values)
-            .map(|((x, y), fx)| Candidate { x, y, fx })
-            .collect();
-        self.inner.rng = rng;
-        self.inner
-            .update_generation(&mut population, &clamped, &eigenvectors);
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        status.set_position(
-            transformed.to_external(&self.inner.best_x),
-            self.inner.best_fx,
-        );
-        Ok(())
+        self.run_batch(problem, args, None, status, config)
     }
 
     fn summarize(
@@ -212,5 +149,127 @@ where
     fn default_callbacks(
     ) -> Callbacks<Self, P, GradientFreeStatus<T, B>, U, GaneshError<E>, Self::Config> {
         default_cmaes_callbacks()
+    }
+}
+
+pub struct CmaesGeneration<T: RandomScalar, B: LinearAlgebra<T>> {
+    rng: Rng,
+    steps: Vec<Vector<T, B>>,
+    clamped: Vector<T, B>,
+    eigenvectors: Matrix<T, B>,
+}
+
+impl<T: RandomScalar, B: LinearAlgebra<T> + SymmetricEigen<T>> BatchSearch<T, B>
+    for BatchedCMAES<T, B>
+{
+    type Config = CMAESConfig<T, B>;
+    type Data = Option<CmaesGeneration<T, B>>;
+
+    fn evaluator(&mut self) -> &mut BatchEvaluator {
+        &mut self.evaluator
+    }
+
+    fn transform(config: &Self::Config) -> Option<&dyn Transform<T, B>> {
+        config.transform.as_deref()
+    }
+
+    fn parameter_names(config: &Self::Config) -> Option<&[String]> {
+        config.parameter_names.as_deref()
+    }
+
+    fn propose_initial(
+        &self,
+        position: Vector<T, B>,
+        _config: &Self::Config,
+    ) -> Proposal<T, B, Self::Data> {
+        Proposal {
+            points: vec![position],
+            data: None,
+        }
+    }
+
+    fn propose_next(
+        &self,
+        status: &mut GradientFreeStatus<T, B>,
+        _config: &Self::Config,
+    ) -> GaneshResult<Option<Proposal<T, B, Self::Data>>> {
+        if self.inner.mean.is_empty() {
+            return Err(GaneshError::ConfigError(
+                "batched CMA-ES needs an initialized search".into(),
+            ));
+        }
+        let Some((clamped, eigenvectors)) = self.inner.sampling_basis(status) else {
+            return Ok(None);
+        };
+        let mut rng = self.inner.rng.clone();
+        let (points, steps) = (0..self.inner.population_size)
+            .map(|_| {
+                CMAES::sample_candidate(
+                    &self.inner.mean,
+                    self.inner.sigma,
+                    &clamped,
+                    &eigenvectors,
+                    &mut rng,
+                )
+            })
+            .unzip();
+        Ok(Some(Proposal {
+            points,
+            data: Some(CmaesGeneration {
+                rng,
+                steps,
+                clamped,
+                eigenvectors,
+            }),
+        }))
+    }
+
+    fn accept(
+        &mut self,
+        proposal: Proposal<T, B, Self::Data>,
+        values: Vec<T>,
+        initial: Option<&Vector<T, B>>,
+        status: &mut GradientFreeStatus<T, B>,
+        config: &Self::Config,
+    ) -> GaneshResult<()> {
+        let Some(generation) = proposal.data else {
+            let initial = initial
+                .ok_or_else(|| GaneshError::ConfigError("missing CMA-ES starting point".into()))?;
+            let Some((position, value)) = proposal.points.into_iter().zip(values).next() else {
+                return Err(GaneshError::ConfigError(
+                    "CMA-ES initialization needs one score".into(),
+                ));
+            };
+            self.inner.initialize_search(position, config);
+            self.inner.best_fx = value;
+            status.initialize(initial.clone(), value);
+            return Ok(());
+        };
+        if values.iter().any(|value| !value.is_finite()) {
+            status
+                .message
+                .fail_with_message("CMA-ES GENERATION CONTAINS NONFINITE SCORES");
+            status.message.set_stop_reason(StopReason::NumericalFailure);
+            return Ok(());
+        }
+        let mut population: Vec<_> = proposal
+            .points
+            .into_iter()
+            .zip(generation.steps)
+            .zip(values)
+            .map(|((x, y), fx)| Candidate { x, y, fx })
+            .collect();
+        self.inner.rng = generation.rng;
+        self.inner.update_generation(
+            &mut population,
+            &generation.clamped,
+            &generation.eigenvectors,
+        );
+        let transformed = TransformedProblem::new(&(), Self::transform(config));
+        status.set_position(
+            transformed.to_external(&self.inner.best_x),
+            self.inner.best_fx,
+        );
+        Ok(())
     }
 }
