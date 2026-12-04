@@ -39,7 +39,9 @@ pub use least_squares::{LeastSquaresProblem, ResidualEvaluation};
 
 /// Candidate and objective interfaces for batched evaluations.
 pub mod batch;
-pub use batch::{BatchCandidate, BatchCandidateId, BatchCostFunction, BatchScore};
+pub use batch::{
+    AskTell, BatchCandidate, BatchCandidateId, BatchCostFunction, BatchScore, CandidateBatch,
+};
 
 /// Module containing various line-search methods.
 pub mod linesearch;

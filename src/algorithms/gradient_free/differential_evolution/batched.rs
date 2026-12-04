@@ -1,11 +1,15 @@
 use super::{Candidate, DifferentialEvolution, DifferentialEvolutionConfig};
 use crate::{
     algorithms::gradient_free::GradientFreeStatus,
-    core::{batch::BatchEvaluator, Callbacks, EvaluationBudget, MaxSteps, MinimizationSummary},
+    core::{
+        batch::{BatchEvaluator, BatchRun, BatchSearch, Proposal},
+        Callbacks, EvaluationBudget, MaxSteps, MinimizationSummary,
+    },
     error::{GaneshError, GaneshResult},
-    traits::{Algorithm, BatchCostFunction, TransformedProblem},
+    traits::{Algorithm, AskTell, BatchCostFunction, Transform, TransformedProblem},
     LinearAlgebra, NalgebraProvider, RandomScalar, Vector,
 };
+use fastrand::Rng;
 use std::sync::Arc;
 
 /// Differential evolution with one objective callback per population or generation.
@@ -72,6 +76,15 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> BatchedDifferentialEvolution<T, B> {
         self.evaluator.set_budget(budget);
         self
     }
+
+    /// Start a run whose objective evaluations you schedule with [`AskTell`].
+    pub fn ask_tell(
+        &mut self,
+        initial: impl Into<Vector<T, B>>,
+        config: DifferentialEvolutionConfig<T, B>,
+    ) -> impl AskTell<T, B> + Send + '_ {
+        BatchRun::new(self, initial.into(), config)
+    }
 }
 
 impl<T, B, P, U, E> Algorithm<P, GradientFreeStatus<T, B>, U, GaneshError<E>>
@@ -93,44 +106,7 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> GaneshResult<(), E> {
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let position = match transformed.initial_position(init) {
-            Ok(position) => position,
-            Err(error) => {
-                status.reject_initial_geometry(init, error);
-                return Ok(());
-            }
-        };
-        let mut rng = self.inner.rng.clone();
-        let dimension = position.len();
-        let population_size = config.population_size(dimension);
-        let mut points = Vec::with_capacity(population_size);
-        points.push(position.clone());
-        for _ in 1..population_size {
-            points.push(position.add(&DifferentialEvolution::sample_offset(
-                &mut rng,
-                dimension,
-                config.initial_scale,
-            )));
-        }
-        let values = self.evaluator.score(
-            problem,
-            args,
-            &points,
-            config.transform.as_deref(),
-            &mut status.evals,
-        )?;
-        self.inner.rng = rng;
-        self.inner.population.clear();
-        self.inner.population.reserve(population_size);
-        for (x, fx) in points.into_iter().zip(values) {
-            self.inner.push_initial(Candidate { x, fx });
-        }
-        status.initialize(
-            transformed.to_external(&self.inner.best.x),
-            self.inner.best.fx,
-        );
-        Ok(())
+        self.run_batch(problem, args, Some(init), status, config)
     }
 
     fn step(
@@ -141,49 +117,7 @@ where
         args: &U,
         config: &Self::Config,
     ) -> GaneshResult<(), E> {
-        if self.inner.population.is_empty() {
-            return Err(GaneshError::ConfigError(
-                "batched differential evolution needs an initialized population".into(),
-            ));
-        }
-        let mut rng = self.inner.rng.clone();
-        let dimension = self.inner.best.x.len();
-        let points: Vec<_> = (0..self.inner.population.len())
-            .map(|index| {
-                DifferentialEvolution::trial(
-                    &self.inner.population,
-                    &mut rng,
-                    index,
-                    dimension,
-                    config,
-                )
-            })
-            .collect();
-        let values = match self.evaluator.score(
-            problem,
-            args,
-            &points,
-            config.transform.as_deref(),
-            &mut status.evals,
-        ) {
-            Err(GaneshError::EvaluationLimit { limit }) => {
-                status.message.stop_at_evaluation_limit(limit);
-                return Ok(());
-            }
-            result => result?,
-        };
-        self.inner.rng = rng;
-        for (index, (x, fx)) in points.into_iter().zip(values).enumerate() {
-            if self.inner.accepts(index, fx) {
-                self.inner.set_trial(index, Candidate { x, fx });
-            }
-        }
-        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        status.set_position(
-            transformed.to_external(&self.inner.best.x),
-            self.inner.best.fx,
-        );
-        Ok(())
+        self.run_batch(problem, args, None, status, config)
     }
 
     fn summarize(
@@ -209,5 +143,105 @@ where
     fn default_callbacks(
     ) -> Callbacks<Self, P, GradientFreeStatus<T, B>, U, GaneshError<E>, Self::Config> {
         Callbacks::empty().with_terminator(MaxSteps::default())
+    }
+}
+
+impl<T: RandomScalar, B: LinearAlgebra<T>> BatchSearch<T, B>
+    for BatchedDifferentialEvolution<T, B>
+{
+    type Config = DifferentialEvolutionConfig<T, B>;
+    type Data = Rng;
+
+    fn evaluator(&mut self) -> &mut BatchEvaluator {
+        &mut self.evaluator
+    }
+
+    fn transform(config: &Self::Config) -> Option<&dyn Transform<T, B>> {
+        config.transform.as_deref()
+    }
+
+    fn parameter_names(config: &Self::Config) -> Option<&[String]> {
+        config.parameter_names.as_deref()
+    }
+
+    fn propose_initial(
+        &self,
+        position: Vector<T, B>,
+        config: &Self::Config,
+    ) -> Proposal<T, B, Rng> {
+        let mut rng = self.inner.rng.clone();
+        let dimension = position.len();
+        let population_size = config.population_size(dimension);
+        let mut points = Vec::with_capacity(population_size);
+        points.push(position);
+        for _ in 1..population_size {
+            points.push(points[0].add(&DifferentialEvolution::sample_offset(
+                &mut rng,
+                dimension,
+                config.initial_scale,
+            )));
+        }
+        Proposal { points, data: rng }
+    }
+
+    fn propose_next(
+        &self,
+        _status: &mut GradientFreeStatus<T, B>,
+        config: &Self::Config,
+    ) -> GaneshResult<Option<Proposal<T, B, Rng>>> {
+        if self.inner.population.is_empty() {
+            return Err(GaneshError::ConfigError(
+                "batched differential evolution needs an initialized population".into(),
+            ));
+        }
+        let mut rng = self.inner.rng.clone();
+        let dimension = self.inner.best.x.len();
+        let points = (0..self.inner.population.len())
+            .map(|index| {
+                DifferentialEvolution::trial(
+                    &self.inner.population,
+                    &mut rng,
+                    index,
+                    dimension,
+                    config,
+                )
+            })
+            .collect();
+        Ok(Some(Proposal { points, data: rng }))
+    }
+
+    fn accept(
+        &mut self,
+        proposal: Proposal<T, B, Rng>,
+        values: Vec<T>,
+        initial: Option<&Vector<T, B>>,
+        status: &mut GradientFreeStatus<T, B>,
+        config: &Self::Config,
+    ) -> GaneshResult<()> {
+        self.inner.rng = proposal.data;
+        let transformed = TransformedProblem::new(&(), Self::transform(config));
+        let candidates = proposal.points.into_iter().zip(values);
+        if initial.is_some() {
+            self.inner.population.clear();
+            self.inner.population.reserve(candidates.len());
+            for (x, fx) in candidates {
+                self.inner.push_initial(Candidate { x, fx });
+            }
+            status.initialize(
+                transformed.to_external(&self.inner.best.x),
+                self.inner.best.fx,
+            );
+        } else {
+            for (index, (x, fx)) in candidates.enumerate() {
+                if self.inner.accepts(index, fx) {
+                    self.inner.set_trial(index, Candidate { x, fx });
+                }
+            }
+            status.set_position(
+                transformed.to_external(&self.inner.best.x),
+                self.inner.best.fx,
+            );
+        }
+        Ok(())
     }
 }
