@@ -33,6 +33,10 @@ pub use finite_differences::BoundedFiniteDifferences;
 pub mod affine;
 pub use affine::{AffineMap, AffineObjective};
 
+/// Residual and Jacobian evaluations for least-squares algorithms.
+pub mod least_squares;
+pub use least_squares::{LeastSquaresProblem, ResidualEvaluation};
+
 /// Module containing various line-search methods.
 pub mod linesearch;
 pub use linesearch::{LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};

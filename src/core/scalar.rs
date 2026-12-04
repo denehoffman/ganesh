@@ -40,6 +40,16 @@ pub trait RealScalar:
     fn abs(self) -> Self;
     /// Square root.
     fn sqrt(self) -> Self;
+    /// Euclidean norm of two values, with scaling to avoid premature overflow or underflow.
+    fn hypot(self, rhs: Self) -> Self {
+        let (a, b) = (self.abs(), rhs.abs());
+        let (large, small) = if a < b { (b, a) } else { (a, b) };
+        if !large.is_finite() || !small.is_finite() || large == Self::zero() {
+            return large + small;
+        }
+        let ratio = small / large;
+        large * ratio.mul_add(ratio, Self::one()).sqrt()
+    }
     /// Cube root.
     fn cbrt(self) -> Self;
     /// Integer power.
@@ -102,6 +112,10 @@ macro_rules! impl_native_scalar {
             #[inline]
             fn sqrt(self) -> Self {
                 self.sqrt()
+            }
+            #[inline]
+            fn hypot(self, rhs: Self) -> Self {
+                self.hypot(rhs)
             }
             #[inline]
             fn cbrt(self) -> Self {

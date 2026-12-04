@@ -10,6 +10,8 @@ pub mod global;
 pub mod gradient;
 /// Various gradient-free optimization algorithms.
 pub mod gradient_free;
+/// Dense nonlinear least-squares solvers.
+pub mod least_squares;
 /// Various line search algorithms.
 pub mod line_search;
 /// Various Markov-Chain Monte Carlo algorithms.

@@ -14,6 +14,9 @@ use std::marker::PhantomData;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::sync::Arc;
 
+mod qr;
+pub use qr::QrLeastSquares;
+
 /// Linear algebra provider and operation surface for dense vector and matrix storage.
 pub trait LinearAlgebra<T: RealScalar>: Clone + Debug + Send + Sync + 'static {
     /// Owned vector storage used by this provider.
