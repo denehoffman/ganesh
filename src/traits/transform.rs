@@ -1252,7 +1252,13 @@ where
     P: CostFunction<T, B, U, E>,
 {
     fn evaluate(&self, internal: &Vector<T, B>, args: &U) -> Result<T, E> {
-        self.problem.evaluate(&self.to_external(internal), args)
+        self.transform.map_or_else(
+            || self.problem.evaluate(internal, args),
+            |transform| {
+                self.problem
+                    .evaluate(&transform.to_external(internal), args)
+            },
+        )
     }
 
     fn is_recoverable_trial_error(&self, error: &E) -> bool {
@@ -1692,6 +1698,17 @@ mod tests {
         assert_eq!(problem.evaluate(&x, &()).unwrap(), 5.0);
         assert_eq!(problem.gradient(&x, &()).unwrap().to_vec(), vec![2.0, 4.0]);
         assert_eq!(problem.hessian(&x, &()).unwrap().get(0, 0), 2.0);
+    }
+
+    #[test]
+    fn value_evaluation_without_a_transform_borrows_the_input() {
+        let input: Vector = [1.0, 2.0].into();
+        let objective = crate::traits::Objective::new(|x: &Vector, _: &()| {
+            assert!(std::ptr::eq(x, &input));
+            x.dot(x)
+        });
+        let problem = TransformedProblem::new(&objective, None);
+        assert_eq!(problem.evaluate(&input, &()).unwrap(), 5.0);
     }
 
     #[test]
