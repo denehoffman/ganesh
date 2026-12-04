@@ -379,6 +379,7 @@ dependencies = [
  "numpy",
  "parking_lot",
  "pyo3",
+ "rayon",
  "rustfft",
  "serde",
  "serde_json",

@@ -55,6 +55,8 @@ pub use multistart::{
     minimize_multistart, restart_seed, FixedRestarts, MultiStartState, MultiStartSummary,
     RestartBundle, RestartFactory, RestartPolicy,
 };
+#[cfg(feature = "parallel")]
+pub use multistart::{minimize_multistart_parallel, ParallelRestarts};
 
 /// Profile-likelihood scans using affine elimination and existing minimizers.
 pub mod profile;

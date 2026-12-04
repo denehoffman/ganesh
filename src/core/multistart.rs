@@ -1,7 +1,9 @@
 //! Multistart minimization orchestration helpers.
 
 use crate::{
-    core::{Callbacks, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar},
+    core::{
+        Callbacks, EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar,
+    },
     traits::{Algorithm, Status},
 };
 use serde::Serialize;
@@ -16,6 +18,11 @@ use tabled::{
         Style, Theme,
     },
 };
+
+#[cfg(feature = "parallel")]
+mod parallel;
+#[cfg(feature = "parallel")]
+pub use parallel::{minimize_multistart_parallel, ParallelRestarts};
 
 /// Lightweight state exposed to restart factories and policies during multistart orchestration.
 #[derive(Debug, Clone, Default)]
@@ -66,6 +73,14 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartState<T, B> {
             self.best_run_index = Some(self.runs.len());
         }
         self.runs.push(summary);
+    }
+
+    fn into_summary(self) -> MultiStartSummary<T, B> {
+        MultiStartSummary {
+            restart_count: self.restart_count(),
+            best_run_index: self.best_run_index,
+            runs: self.runs,
+        }
     }
 }
 
@@ -154,6 +169,13 @@ impl<T: RealScalar, B: LinearAlgebra<T>> MultiStartSummary<T, B> {
     /// Get the number of completed runs.
     pub const fn completed_runs(&self) -> usize {
         self.runs.len()
+    }
+
+    /// Sum the evaluation counts reported by all runs, including early stops.
+    pub fn total_evaluations(&self) -> EvalCounts {
+        self.runs
+            .iter()
+            .fold(EvalCounts::default(), |total, run| total + run.evals)
     }
 }
 
@@ -273,12 +295,7 @@ where
         state.push(summary);
     }
 
-    let best_run_index = state.best_index();
-    Ok(MultiStartSummary {
-        restart_count: state.restart_count(),
-        runs: state.runs,
-        best_run_index,
-    })
+    Ok(state.into_summary())
 }
 
 #[cfg(test)]
