@@ -29,6 +29,10 @@ pub use objective::{Objective, ValueGradientObjective};
 pub mod finite_differences;
 pub use finite_differences::BoundedFiniteDifferences;
 
+/// Forward-only affine parameter maps.
+pub mod affine;
+pub use affine::{AffineMap, AffineObjective};
+
 /// Module containing various line-search methods.
 pub mod linesearch;
 pub use linesearch::{LineSearch, LineSearchOutput, LineSearchResult, LineSearchStart};
