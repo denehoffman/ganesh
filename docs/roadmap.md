@@ -58,8 +58,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Implement certified finite-box optimization with maryada and add an end-to-end proof and resume example (§2.1, `083ef61`).
 - [x] Add scalar- and backend-generic dense Levenberg–Marquardt with QR solves, rank diagnostics, and NIST reference fits (§4.1, `b87a115`).
 - [x] Add observation weights and optional Huber loss on standardized residuals (§4.1, `f2a3b90`).
-- [x] Add fixed-parameter and affine profile grids with warm starts, per-point outcomes, and a runnable plot (§4.6, §9.1).
-- [ ] Extend benchmark reporting with evaluation-to-target statistics and repeatable run metadata (§5.1).
+- [x] Add fixed-parameter and affine profile grids with warm starts, per-point outcomes, and a runnable plot (§4.6, §9.1, `7bead84`).
+- [x] Report evaluation-to-target statistics and repeatable metadata for the baseline and multi-seed BBOB runs (§5.1).
+- [ ] Extend the quality benchmark report to NIST least-squares and finite-box certification fixtures (§5.1).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order

@@ -15,7 +15,7 @@ use reference::{Problem, Suite};
 
 const DIMENSIONS: [usize; 6] = [2, 3, 5, 10, 20, 40];
 const TARGETS: [f64; 4] = [10.0, 0.1, 1e-3, 1e-8];
-const SEED: u64 = 7;
+const DEFAULT_SEED: u64 = 7;
 const HEADER: &str =
     "coco_version,problem,function,dimension,instance,solver,seed,budget,value_calls,\
                       hit_10,hit_0_1,hit_1e_3,hit_1e_8,best_gap,returned_gap,stop,detail,elapsed_ns";
@@ -132,10 +132,15 @@ impl Solver {
         }
     }
 
+    const fn is_stochastic(self) -> bool {
+        matches!(self, Self::DifferentialEvolution | Self::Cmaes)
+    }
+
     fn solve(
         self,
         objective: &Objective<'_>,
         initial: Vector,
+        seed: u64,
     ) -> Result<MinimizationSummary, EvaluationError> {
         let limit = MaxSteps(objective.budget);
         match self {
@@ -146,14 +151,14 @@ impl Solver {
                 Default::default(),
                 NelderMead::default_callbacks().with_terminator(limit),
             ),
-            Self::DifferentialEvolution => DifferentialEvolution::new(Some(SEED)).process(
+            Self::DifferentialEvolution => DifferentialEvolution::new(Some(seed)).process(
                 objective,
                 &(),
                 initial,
                 Default::default(),
                 DifferentialEvolution::default_callbacks().with_terminator(limit),
             ),
-            Self::Cmaes => CMAES::new(Some(SEED)).process(
+            Self::Cmaes => CMAES::new(Some(seed)).process(
                 objective,
                 &(),
                 initial,
@@ -211,7 +216,7 @@ struct Report {
     elapsed_ns: u128,
 }
 
-fn run(problem: Problem<'_>, solver: Solver, budget: usize) -> Report {
+fn run(problem: Problem<'_>, solver: Solver, budget: usize, seed: u64) -> Report {
     let mut start = vec![0.0; problem.dimension()];
     problem.initial_solution(&mut start);
     let objective = Objective {
@@ -227,7 +232,7 @@ fn run(problem: Problem<'_>, solver: Solver, budget: usize) -> Report {
 
     let start = Vector::from_vec(start);
     let timer = Instant::now();
-    let result = solver.solve(&objective, start);
+    let result = solver.solve(&objective, start, seed);
     let elapsed_ns = timer.elapsed().as_nanos();
     let (stop, returned_gap, detail) = match result {
         Err(EvaluationError::ValueBudget) => (Stop::ValueBudget, None, String::new()),
@@ -275,14 +280,15 @@ fn print_row(
     case: Case,
     solver: Solver,
     budget_per_dimension: usize,
+    seed: u64,
 ) -> io::Result<()> {
     let problem = case.problem(suite);
     let id = problem.id().to_owned();
     let budget = budget_per_dimension * case.dimension;
-    let report = run(problem, solver, budget);
+    let report = run(problem, solver, budget, seed);
     write!(
         output,
-        "{},{id},{},{},{},{},{SEED},{budget},{}",
+        "{},{id},{},{},{},{},{seed},{budget},{}",
         reference::version(),
         case.function,
         case.dimension,
@@ -316,10 +322,25 @@ fn positive_number(value: Option<String>, argument: &str) -> Result<usize, Strin
         .ok_or_else(|| format!("{argument} needs a positive integer"))
 }
 
+fn parse_seeds(value: &str) -> Result<Vec<u64>, String> {
+    let mut seeds = Vec::new();
+    for entry in value.split(',') {
+        let seed = entry.parse().map_err(|_| {
+            format!("invalid seed {entry:?}; --seeds needs comma-separated u64 values")
+        })?;
+        if seeds.contains(&seed) {
+            return Err(format!("duplicate seed {seed}"));
+        }
+        seeds.push(seed);
+    }
+    Ok(seeds)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dimensions: &[usize] = &[2, 5, 10];
     let mut instances = 5;
     let mut budget = 200;
+    let mut seeds = vec![DEFAULT_SEED];
     let mut selected_case = None;
     let mut selected_solver = None;
     let mut args = env::args().skip(1);
@@ -334,6 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 instances = 15;
             }
             "--budget-per-dimension" => budget = positive_number(args.next(), &arg)?,
+            "--seeds" => seeds = parse_seeds(&args.next().ok_or("--seeds needs a seed list")?)?,
             "--case" => {
                 let function = positive_number(args.next(), "--case FUNCTION")?;
                 let dimension = positive_number(args.next(), "--case DIMENSION")?;
@@ -360,7 +382,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!(
                     "ganesh-bbob [--smoke | --full] [--case FUNCTION DIMENSION INSTANCE]\n\
                      [--solver nelder-mead|differential-evolution|cmaes|lbfgsb|trust-region]\n\
-                     [--budget-per-dimension N]"
+                     [--budget-per-dimension N] [--seeds N[,N...]]"
                 );
                 return Ok(());
             }
@@ -386,7 +408,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     for case in selected_cases {
         for &solver in solvers {
-            print_row(&mut output, &mut suite, case, solver, budget)?;
+            let trial_seeds = if solver.is_stochastic() {
+                &seeds[..]
+            } else {
+                &seeds[..1]
+            };
+            for &seed in trial_seeds {
+                print_row(&mut output, &mut suite, case, solver, budget, seed)?;
+            }
         }
     }
     output.flush()?;
@@ -418,7 +447,7 @@ mod tests {
         let mut suite = Suite::bbob();
         for case in cases(&[2], 1) {
             for solver in Solver::ALL {
-                let report = run(case.problem(&mut suite), solver, 200);
+                let report = run(case.problem(&mut suite), solver, 200, DEFAULT_SEED);
                 assert!(report.best_gap.is_finite(), "{case:?} {solver:?}");
                 assert!((1..=200).contains(&report.calls), "{case:?} {solver:?}");
                 if report.stop == Stop::ValueBudget {
@@ -446,8 +475,16 @@ mod tests {
             dimension: 2,
             instance: 1,
         };
-        let report = run(case.problem(&mut suite), Solver::Lbfgsb, 2);
+        let report = run(case.problem(&mut suite), Solver::Lbfgsb, 2, DEFAULT_SEED);
         assert_eq!(report.stop, Stop::ValueBudget);
         assert_eq!(report.calls, 2);
+    }
+
+    #[test]
+    fn seed_lists_accept_zero_and_reject_duplicates() {
+        assert_eq!(parse_seeds("7,0,42").unwrap(), [7, 0, 42]);
+        for list in ["", "1,1", "1,", "-2"] {
+            assert!(parse_seeds(list).is_err(), "{list}");
+        }
     }
 }

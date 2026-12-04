@@ -46,9 +46,22 @@ cargo run --locked --release --manifest-path benches/bbob/Cargo.toml -- \
 | Default | 24 | 2, 5, 10 | 5 | 360 | 1,800 |
 | Full | 24 | 2, 3, 5, 10, 20, 40 | 15 | 2,160 | 10,800 |
 
-The tests evaluate all 2,160 problems at their COCO starting points, run all five ganesh solvers over the smoke matrix, and check that numerical derivative probes consume the budget. The CLI uses COCO's starting point and a fixed RNG seed for stochastic solvers. Nelder–Mead, differential evolution, and CMA-ES use point evaluations. L-BFGS-B and trust region use ganesh's numerical derivatives. The default budget is 200 objective evaluations per dimension, including the derivative probes and any finalization calls. An iteration cap also protects runs that make progress without requesting more evaluations. The runner uses ganesh's standard stopping rules and skips optional L-BFGS-B curvature estimation. BBOB is unconstrained, so the suite supplies the starting point and objective over the search domain.
+The tests evaluate all 2,160 problems at their COCO starting points, run all five ganesh solvers over the smoke matrix, and check that numerical derivative probes consume the budget. The CLI uses COCO's starting point and defaults to RNG seed 7. With `--seeds 7,42,2026`, differential evolution and CMA-ES run once per seed on each selected instance. Deterministic solvers run once per instance and keep the first seed in the CSV. Nelder–Mead, differential evolution, and CMA-ES use point evaluations. L-BFGS-B and trust region use ganesh's numerical derivatives. The default budget is 200 objective evaluations per dimension, including the derivative probes and any finalization calls. An iteration cap also protects runs that make progress without requesting more evaluations. The runner uses ganesh's standard stopping rules and skips optional L-BFGS-B curvature estimation. BBOB is unconstrained, so the suite supplies the starting point and objective over the search domain.
 
 The CSV records the first evaluated point to reach each of four gaps above the reference optimum, from 10 down to `1e-8`. It includes trial points and numerical derivative probes. `best_gap` measures the best evaluation, and `returned_gap` measures the solver's returned fit when it produces one. A returned gap can exceed the best evaluated gap. Empty target fields mean the target was missed. `detail` records the solver's stop message or the nonfinite value and maximum coordinate magnitude from a failing objective call. The documented protocol uses CSV for ganesh regression investigation. COCO observer logs and postprocessing would be a separate step for comparison against the published COCO archive.
+
+## Save a benchmark report
+
+You can build, run, and summarize either runner with [the report script](../../benches/report.py) and Python 3.11 or newer. Arguments after `--` go to the selected runner.
+
+```sh
+python3 benches/report.py --output /tmp/ganesh-baseline -- --smoke
+python3 benches/report.py --suite bbob --output /tmp/ganesh-bbob -- --smoke --seeds 7,42,2026
+```
+
+Use a new output directory for each run. It contains the raw `trials.csv`, a `summary.json` grouped by problem or BBOB function, dimension, solver, budget, and target, and a `metadata.json` with the revision, worktree status, lockfile and binary hashes, toolchain, machine, seeds, and command arguments. Build and runner time are measured separately. Individual trial timings include solver initialization and finalization.
+
+The summary records hit rate, stop counts, total calls, and the distribution of first-hit calls among successes. The expected runtime in value calls, `ert_value_calls`, sums first-hit calls for successful trials and all calls spent on misses, then divides by the number of hits. A target with zero hits has a null ERT. A trial can hit a target and later exhaust its budget, so stop counts and hit rates describe different outcomes. Timing and call distributions include the median and the nearest-rank 90th percentile. [COCO performance assessment](https://numbbo.github.io/coco-doc/perf-assessment/)
 
 ### First BBOB findings
 
