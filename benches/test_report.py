@@ -6,6 +6,59 @@ from report import summarize
 
 
 class ReportTests(unittest.TestCase):
+    def test_certified_report_counts_enclosures_and_retains_split_work(self):
+        row = {
+            'problem': 'double-well',
+            'dimension': '2',
+            'solver': 'certified-minimizer',
+            'enclosure_budget': '13',
+            'enclosure_calls': '13',
+            'box_calls': '7',
+            'singleton_calls': '6',
+            'minimum_width': '0.001',
+            'peak_pending_boxes': '4',
+            'objective_elapsed_ns': '18',
+            'hit_1e_2': '10',
+            'hit_1e_4': '',
+            'hit_1e_8': '',
+            'elapsed_ns': '100',
+            'stop': 'evaluation_limit',
+        }
+        groups = {item['target']: item for item in summarize('certified', [row])}
+        self.assertEqual(groups[1e-2]['ert_enclosure_calls'], 10)
+        self.assertEqual(groups[1e-2]['diagnostics']['box_calls']['max'], 7)
+        self.assertEqual(groups[1e-2]['diagnostics']['singleton_calls']['max'], 6)
+        self.assertEqual(groups[1e-2]['diagnostics']['peak_pending_boxes']['max'], 4)
+        self.assertIsNone(groups[1e-4]['ert_enclosure_calls'])
+        self.assertEqual(groups[1e-4]['stop_counts'], {'evaluation_limit': 1})
+        with self.assertRaisesRegex(ValueError, 'inconsistent enclosure counts'):
+            summarize('certified', [dict(row, box_calls='6')])
+
+    def test_nist_budget_stop_during_initialization_has_no_returned_fit_diagnostics(self):
+        row = {
+            'problem': 'BoxBOD',
+            'dimension': '2',
+            'solver': 'levenberg-marquardt-numeric',
+            'residual_budget': '1',
+            'residual_calls': '1',
+            'jacobian_calls': '',
+            'returned_relative_rss_error': '',
+            'returned_relative_parameter_error': '',
+            'jacobian_rank': '',
+            'objective_elapsed_ns': '18',
+            'hit_1e_2': '',
+            'hit_1e_4': '',
+            'hit_1e_8': '',
+            'elapsed_ns': '100',
+            'stop': 'evaluation_limit',
+        }
+        groups = summarize('nist', [row])
+        self.assertEqual(len(groups), 3)
+        for group in groups:
+            self.assertEqual(group['total_residual_calls']['median'], 1)
+            self.assertIsNone(group['ert_residual_calls'])
+            self.assertIsNone(group['diagnostics']['jacobian_rank'])
+
     def test_ert_uses_first_hits_and_work_spent_on_misses(self):
         trial = {
             'problem': 'rosenbrock',

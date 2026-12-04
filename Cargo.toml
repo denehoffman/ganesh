@@ -54,6 +54,10 @@ harness = false
 name = "certified_global"
 required-features = ["certified"]
 
+[[example]]
+name = "certified_to_target"
+required-features = ["certified"]
+
 [package.metadata.docs.rs]
 rustdoc-args = ["--html-in-header", "./docs/docs-header.html"]
 

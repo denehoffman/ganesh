@@ -19,6 +19,36 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parent.parent
 BBOB_MANIFEST = Path('benches/bbob/Cargo.toml')
 BBOB_TARGETS = {'hit_10': 10.0, 'hit_0_1': 0.1, 'hit_1e_3': 1e-3, 'hit_1e_8': 1e-8}
+REFERENCE_TARGETS = {'hit_1e_2': 1e-2, 'hit_1e_4': 1e-4, 'hit_1e_8': 1e-8}
+EXECUTABLES = {
+    'baseline': 'evaluations_to_target',
+    'bbob': 'ganesh-bbob',
+    'nist': 'nist_to_target',
+    'certified': 'certified_to_target',
+}
+WORK_UNITS = {'baseline': 'value', 'bbob': 'value', 'nist': 'residual', 'certified': 'enclosure'}
+TARGET_METRICS = {
+    'baseline': 'objective_value',
+    'bbob': 'objective_gap',
+    'nist': 'relative_rss_error',
+    'certified': 'minimum_enclosure_width',
+}
+DIAGNOSTICS = {
+    'nist': {
+        'jacobian_calls': int,
+        'returned_relative_rss_error': float,
+        'returned_relative_parameter_error': float,
+        'jacobian_rank': int,
+        'objective_elapsed_ns': int,
+    },
+    'certified': {
+        'box_calls': int,
+        'singleton_calls': int,
+        'minimum_width': float,
+        'peak_pending_boxes': int,
+        'objective_elapsed_ns': int,
+    },
+}
 BUILD_ENV = (
     'BINDGEN_EXTRA_CLANG_ARGS',
     'CARGO_BUILD_TARGET',
@@ -39,15 +69,16 @@ class Group(NamedTuple):
     problem: str
     dimension: int
     solver: str
-    value_budget: int
+    budget: int
     target: float
 
 
 class Trial(NamedTuple):
-    value_calls: int
+    calls: int
     first_hit: int | None
     elapsed_ns: int
     stop: str
+    row: dict
 
 
 def distribution(values):
@@ -64,6 +95,8 @@ def distribution(values):
 
 def summarize(suite, rows):
     groups = defaultdict(list)
+    unit = WORK_UNITS[suite]
+    diagnostics = DIAGNOSTICS.get(suite)
     for row in rows:
         if suite == 'bbob':
             problem = f'f{int(row["function"]):03d}'
@@ -71,36 +104,48 @@ def summarize(suite, rows):
             targets = [(target, row[column]) for column, target in BBOB_TARGETS.items()]
         else:
             problem = row['problem']
-            budget = int(row['value_budget'])
-            targets = [(float(row['target']), row['first_hit'])]
-        calls = int(row['value_calls'])
+            budget = int(row[f'{unit}_budget'])
+            targets = (
+                [(float(row['target']), row['first_hit'])]
+                if suite == 'baseline'
+                else [(target, row[column]) for column, target in REFERENCE_TARGETS.items()]
+            )
+        calls = int(row[f'{unit}_calls'])
+        if suite == 'certified' and calls != int(row['box_calls']) + int(row['singleton_calls']):
+            raise ValueError(f'inconsistent enclosure counts in trial {row}')
         for target, hit_field in targets:
             hit = int(hit_field) if hit_field else None
             if calls < 0 or calls > budget or (hit is not None and not 1 <= hit <= calls):
                 raise ValueError(f'invalid evaluation counts in trial {row}')
             key = Group(problem, int(row['dimension']), row['solver'], budget, target)
-            groups[key].append(Trial(calls, hit, int(row['elapsed_ns']), row['stop']))
+            groups[key].append(Trial(calls, hit, int(row['elapsed_ns']), row['stop'], row))
 
     summary = []
     for group, trials in sorted(groups.items()):
         successes = [trial.first_hit for trial in trials if trial.first_hit is not None]
         spent = sum(
-            trial.first_hit if trial.first_hit is not None else trial.value_calls
-            for trial in trials
+            trial.first_hit if trial.first_hit is not None else trial.calls for trial in trials
         )
-        summary.append(
+        result = group._asdict()
+        result[f'{unit}_budget'] = result.pop('budget')
+        result.update(
             {
-                **group._asdict(),
                 'trials': len(trials),
                 'hits': len(successes),
                 'hit_rate': len(successes) / len(trials),
-                'ert_value_calls': spent / len(successes) if successes else None,
-                'successful_value_calls': distribution(successes),
-                'total_value_calls': distribution([trial.value_calls for trial in trials]),
+                f'ert_{unit}_calls': spent / len(successes) if successes else None,
+                f'successful_{unit}_calls': distribution(successes),
+                f'total_{unit}_calls': distribution([trial.calls for trial in trials]),
                 'solver_elapsed_ns': distribution([trial.elapsed_ns for trial in trials]),
                 'stop_counts': dict(sorted(Counter(trial.stop for trial in trials).items())),
             }
         )
+        if diagnostics:
+            result['diagnostics'] = {}
+            for field, parse in diagnostics.items():
+                values = (parse(trial.row[field]) for trial in trials if trial.row[field])
+                result['diagnostics'][field] = distribution([v for v in values if math.isfinite(v)])
+        summary.append(result)
     return summary
 
 
@@ -127,7 +172,7 @@ def write_json(path, payload):
     path.write_text(json.dumps(payload, indent=2, allow_nan=False) + '\n', encoding='utf-8')
 
 
-def build(suite, command):
+def build(expected_name, command):
     result = subprocess.run(
         [*command, '--message-format=json-render-diagnostics'],
         cwd=ROOT,
@@ -135,7 +180,6 @@ def build(suite, command):
         text=True,
         check=False,
     )
-    expected_name = 'ganesh-bbob' if suite == 'bbob' else 'evaluations_to_target'
     artifact = None
     for line in result.stdout.splitlines():
         message = json.loads(line)
@@ -164,11 +208,17 @@ def report(suite, output, runner_args):
         '--manifest-path',
         str(manifest),
     ]
-    if suite == 'baseline':
-        command.extend(['--example', 'evaluations_to_target'])
+    executable_name = EXECUTABLES[suite]
+    if suite != 'bbob':
+        command.extend(['--example', executable_name])
+    if suite == 'certified':
+        command.extend(['--features', 'certified'])
+    unit = WORK_UNITS[suite]
     metadata = {
         'schema_version': 1,
         'suite': suite,
+        'work_unit': f'{unit}_call',
+        'target_metric': TARGET_METRICS[suite],
         'started_at_utc': datetime.now(UTC).isoformat(),
         'git_revision': command_output('git', 'rev-parse', 'HEAD'),
         'worktree_dirty': bool(command_output('git', 'status', '--porcelain')),
@@ -191,7 +241,7 @@ def report(suite, output, runner_args):
     output.mkdir(parents=True, exist_ok=False)
     try:
         start = perf_counter_ns()
-        artifact = build(suite, command)
+        artifact = build(executable_name, command)
         metadata['build_elapsed_ns'] = perf_counter_ns() - start
         executable = Path(artifact['executable'])
         metadata['cargo_profile'] = artifact['profile']
@@ -212,9 +262,12 @@ def report(suite, output, runner_args):
         summary = summarize(suite, rows)
         metadata['trials'] = len(rows)
         metadata['dimensions'] = sorted({int(row['dimension']) for row in rows})
-        metadata['seeds'] = sorted({int(row['seed']) for row in rows})
+        if 'seed' in rows[0]:
+            metadata['seeds'] = sorted({int(row['seed']) for row in rows})
+        if suite == 'nist':
+            metadata['starts'] = sorted({int(row['start']) for row in rows})
         metadata['solvers'] = sorted({group['solver'] for group in summary})
-        metadata['value_budgets'] = sorted({group['value_budget'] for group in summary})
+        metadata[f'{unit}_budgets'] = sorted({group[f'{unit}_budget'] for group in summary})
         metadata['targets'] = sorted({group['target'] for group in summary})
         if suite == 'bbob':
             metadata['coco_versions'] = sorted({row['coco_version'] for row in rows})
@@ -230,7 +283,7 @@ def main():
         description=__doc__,
         epilog='Arguments after -- are forwarded to the selected benchmark runner.',
     )
-    parser.add_argument('--suite', choices=('baseline', 'bbob'), default='baseline')
+    parser.add_argument('--suite', choices=EXECUTABLES, default='baseline')
     parser.add_argument('--output', type=Path, required=True, help='new directory for the report')
     args = sys.argv[1:]
     separator = args.index('--') if '--' in args else len(args)
