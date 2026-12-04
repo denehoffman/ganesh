@@ -12,10 +12,11 @@ pub struct ResidualEvaluation<T: RealScalar = f64, B: LinearAlgebra<T> = Nalgebr
     pub jacobian: Option<Matrix<T, B>>,
 }
 
-/// A dense, real least-squares problem that minimizes half the sum of squared residuals.
+/// A dense, real least-squares residual model.
 ///
 /// The number and order of residuals are fixed during a run. You can use a closure with
 /// the same arguments and return type as [`Self::evaluate_residuals`].
+/// Return raw residuals and Jacobians when the solver is configured with weights or a robust loss.
 pub trait LeastSquaresProblem<
     T: RealScalar = f64,
     B: LinearAlgebra<T> = NalgebraProvider,

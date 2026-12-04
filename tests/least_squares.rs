@@ -1,5 +1,5 @@
 use ganesh::{
-    algorithms::least_squares::{LevenbergMarquardt, LevenbergMarquardtConfig},
+    algorithms::least_squares::{LeastSquaresLoss, LevenbergMarquardt, LevenbergMarquardtConfig},
     core::EvaluationBudget,
     error::GaneshError,
     traits::{Algorithm, ResidualEvaluation, StopReason},
@@ -173,6 +173,111 @@ fn malformed_jacobian_returns_a_configuration_error() {
     assert!(matches!(error, GaneshError::ConfigError(_)));
 }
 
+#[test]
+fn observation_weights_fit_the_weighted_mean() {
+    let problem = |x: &Vector, _: &()| {
+        Ok::<_, Infallible>(ResidualEvaluation {
+            residuals: [x.get(0), x.get(0) - 4.0].into(),
+            jacobian: None,
+        })
+    };
+    let config = LevenbergMarquardtConfig::default()
+        .with_observation_weights([1.0, 3.0])
+        .unwrap();
+    let result = LevenbergMarquardt::default()
+        .process_with_default_callbacks(&problem, &(), [0.0], config)
+        .unwrap();
+    assert!(result.fit.message.success(), "{}", result.fit);
+    assert!((result.fit.x.get(0) - 3.0).abs() < 1e-6);
+    assert!((result.fit.fx - 6.0).abs() < 1e-10);
+    assert!((result.residuals.get(1) + 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn huber_loss_uses_standardized_residuals_and_reports_the_true_cost() {
+    for analytic in [true, false] {
+        let problem = |x: &Vector, _: &()| {
+            Ok::<_, Infallible>(ResidualEvaluation {
+                residuals: [x.get(0), x.get(0), x.get(0) - 12.0].into(),
+                jacobian: analytic.then(|| Matrix::from_vec(3, 1, vec![1.0; 3])),
+            })
+        };
+        for weights in [None, Some([4.0, 1.0, 4.0])] {
+            let mut config = LevenbergMarquardtConfig::default()
+                .with_loss(LeastSquaresLoss::Huber { delta: 1.0 })
+                .unwrap();
+            let (expected_x, expected_cost) = if let Some(weights) = weights {
+                config = config.with_observation_weights(weights).unwrap();
+                // The inlier score is 5*x and the standardized outlier contributes -2.
+                (0.4, 23.1)
+            } else {
+                (0.5, 11.25)
+            };
+            let result = LevenbergMarquardt::default()
+                .process_with_default_callbacks(&problem, &(), [8.0], config)
+                .unwrap();
+            assert!(result.fit.message.success(), "{}", result.fit);
+            assert!((result.fit.x.get(0) - expected_x).abs() < 1e-6);
+            assert!((result.fit.fx - expected_cost).abs() < 1e-10);
+            assert_eq!(result.jacobian_rank, 1);
+        }
+    }
+}
+
+#[test]
+fn zero_weights_exclude_rows_from_the_fit_and_rank() {
+    for analytic in [true, false] {
+        let problem = |x: &Vector, _: &()| {
+            Ok::<_, Infallible>(ResidualEvaluation {
+                residuals: [x.get(0) - 1.0, x.get(1) + 1.0, f64::NAN].into(),
+                jacobian: analytic
+                    .then(|| Matrix::from_vec(3, 2, vec![1.0, 0.0, 0.0, 1.0, f64::NAN, f64::NAN])),
+            })
+        };
+        let config = LevenbergMarquardtConfig::default()
+            .with_observation_weights([1.0, 0.0, 0.0])
+            .unwrap();
+        let result = LevenbergMarquardt::default()
+            .process_with_default_callbacks(&problem, &(), [0.0, 3.0], config)
+            .unwrap();
+        assert!(result.fit.message.success(), "{}", result.fit);
+        assert!(result.fit.fx < 1e-20);
+        assert_eq!(result.jacobian_rank, 1);
+        assert_eq!(result.residuals.get(1), 4.0);
+        assert!(result.residuals.get(2).is_nan());
+    }
+}
+
+#[test]
+fn rejects_invalid_weights_and_huber_cutoffs() {
+    for weights in [[1.0, -1.0], [1.0, f64::NAN], [1.0, f64::INFINITY], [0.0; 2]] {
+        let error = LevenbergMarquardtConfig::default()
+            .with_observation_weights(weights)
+            .unwrap_err();
+        assert!(matches!(error, GaneshError::ConfigError(_)));
+    }
+    for delta in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let error = LevenbergMarquardtConfig::default()
+            .with_loss(LeastSquaresLoss::Huber { delta })
+            .unwrap_err();
+        assert!(matches!(error, GaneshError::ConfigError(_)));
+    }
+
+    let problem = |_: &Vector, _: &()| {
+        Ok::<_, Infallible>(ResidualEvaluation {
+            residuals: [1.0, 2.0].into(),
+            jacobian: None,
+        })
+    };
+    let config = LevenbergMarquardtConfig::default()
+        .with_observation_weights([1.0])
+        .unwrap();
+    let error = LevenbergMarquardt::default()
+        .process_with_default_callbacks(&problem, &(), [0.0], config)
+        .unwrap_err();
+    assert!(matches!(error, GaneshError::ConfigError(_)));
+}
+
 fn check_generic_fit<T: RealScalar, B: QrLeastSquares<T>>() {
     for analytic in [true, false] {
         let problem = |x: &Vector<T, B>, _: &()| {
@@ -191,15 +296,24 @@ fn check_generic_fit<T: RealScalar, B: QrLeastSquares<T>>() {
                 jacobian,
             })
         };
-        let result = LevenbergMarquardt::<T, B>::default()
-            .process_default(&problem, &(), [T::zero(), T::zero()])
+        let config = LevenbergMarquardtConfig::default();
+        let robust = config
+            .clone()
+            .with_observation_weights([T::literal(2.0), T::one(), T::zero()])
+            .unwrap()
+            .with_loss(LeastSquaresLoss::Huber { delta: T::one() })
             .unwrap();
-        assert!(result.fit.message.success(), "{}", result.fit);
-        for (actual, expected) in result.fit.x.to_vec().into_iter().zip([1.0, 2.0]) {
-            assert!((actual - T::literal(expected)).abs() < T::literal(1e-5));
+        for config in [config, robust] {
+            let result = LevenbergMarquardt::<T, B>::default()
+                .process_with_default_callbacks(&problem, &(), [T::zero(), T::zero()], config)
+                .unwrap();
+            assert!(result.fit.message.success(), "{}", result.fit);
+            for (actual, expected) in result.fit.x.to_vec().into_iter().zip([1.0, 2.0]) {
+                assert!((actual - T::literal(expected)).abs() < T::literal(1e-5));
+            }
+            assert_eq!(result.jacobian_rank, 2);
+            assert!(result.rank_tolerance >= T::epsilon());
         }
-        assert_eq!(result.jacobian_rank, 2);
-        assert!(result.rank_tolerance >= T::epsilon());
     }
 }
 
