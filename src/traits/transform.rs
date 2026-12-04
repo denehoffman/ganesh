@@ -80,6 +80,40 @@ fn add_component_hessians<T: RealScalar, B: LinearAlgebra<T>>(
     }
 }
 
+fn pullback_coordinate_hessian<T: RealScalar, B: LinearAlgebra<T>>(
+    derivatives: &[(T, T)],
+    gradient: &Vector<T, B>,
+    hessian: &Matrix<T, B>,
+) -> Option<Matrix<T, B>> {
+    let dimension = derivatives.len();
+    assert_eq!((hessian.rows(), hessian.cols()), (dimension, dimension));
+    if gradient.len() != dimension
+        || !gradient.all_finite()
+        || derivatives
+            .iter()
+            .any(|(first, second)| !first.is_finite() || !second.is_finite())
+    {
+        return None;
+    }
+    let mut result = Matrix::zeros(dimension, dimension);
+    for (column, &(right, second)) in derivatives.iter().enumerate() {
+        for (row, &(left, _)) in derivatives.iter().enumerate() {
+            let entry = left * hessian.get(row, column) * right;
+            if !entry.is_finite() {
+                // Let dense multiplication propagate nonfinite terms through the usual path.
+                return None;
+            }
+            result.set(row, column, entry);
+        }
+        result.set(
+            column,
+            column,
+            result.get(column, column) + gradient.get(column) * second,
+        );
+    }
+    Some(result)
+}
+
 /// A differentiable coordinate transform used by linear-algebra-generic algorithms.
 ///
 /// Transformed solvers work in internal coordinates, then convert to external coordinates for
@@ -133,6 +167,15 @@ where
     /// Jacobian of `to_external` at `internal`.
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B>;
 
+    /// First and second derivatives for transforms that act independently on each coordinate.
+    ///
+    /// Return one `(first, second)` pair per internal coordinate, in order, when the
+    /// external vector has the same dimension and its coordinate `i` depends only on
+    /// internal coordinate `i`. The default uses the dense Jacobian and component Hessians.
+    fn coordinate_derivatives(&self, _internal: &Vector<T, B>) -> Option<Vec<(T, T)>> {
+        None
+    }
+
     /// Map a point for an objective call that may also request derivatives.
     ///
     /// The default uses the transform's usual mapping and pullbacks. An override can return
@@ -164,6 +207,20 @@ where
         internal: &Vector<T, B>,
         external_gradient: &Vector<T, B>,
     ) -> Vector<T, B> {
+        if let Some(derivatives) = self.coordinate_derivatives(internal) {
+            assert_eq!(derivatives.len(), external_gradient.len());
+            if external_gradient.all_finite()
+                && derivatives.iter().all(|(first, _)| first.is_finite())
+            {
+                return Vector::from_vec(
+                    derivatives
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &(first, _))| first * external_gradient.get(index))
+                        .collect(),
+                );
+            }
+        }
         self.to_external_jacobian(internal)
             .transpose()
             .mul_vec(external_gradient)
@@ -176,6 +233,13 @@ where
         external_gradient: &Vector<T, B>,
         external_hessian: &Matrix<T, B>,
     ) -> Matrix<T, B> {
+        if let Some(derivatives) = self.coordinate_derivatives(internal) {
+            if let Some(hessian) =
+                pullback_coordinate_hessian(&derivatives, external_gradient, external_hessian)
+            {
+                return hessian;
+            }
+        }
         let jacobian = self.to_external_jacobian(internal);
         let mut hessian = pullback_hessian_with_jacobian(&jacobian, external_hessian);
         self.add_weighted_component_hessians(internal, external_gradient, &mut hessian);
@@ -225,6 +289,10 @@ where
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
         (**self).to_external_jacobian(internal)
+    }
+
+    fn coordinate_derivatives(&self, internal: &Vector<T, B>) -> Option<Vec<(T, T)>> {
+        (**self).coordinate_derivatives(internal)
     }
 
     fn prepare<'a>(&'a self, internal: &'a Vector<T, B>) -> TransformEvaluation<'a, T, B> {
@@ -311,6 +379,21 @@ where
         self.outer
             .to_external_jacobian(&intermediate)
             .mul_mat(&self.inner.to_external_jacobian(internal))
+    }
+
+    fn coordinate_derivatives(&self, internal: &Vector<T, B>) -> Option<Vec<(T, T)>> {
+        let mut inner = self.inner.coordinate_derivatives(internal)?;
+        let intermediate = self.inner.to_external(internal);
+        let outer = self.outer.coordinate_derivatives(&intermediate)?;
+        assert_eq!(inner.len(), outer.len());
+        for ((inner_first, inner_second), (outer_first, outer_second)) in
+            inner.iter_mut().zip(outer)
+        {
+            *inner_second =
+                *inner_first * outer_second * *inner_first + outer_first * *inner_second;
+            *inner_first = outer_first * *inner_first;
+        }
+        Some(inner)
     }
 
     fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
@@ -863,6 +946,23 @@ where
         jacobian
     }
 
+    fn coordinate_derivatives(&self, internal: &Vector<T, B>) -> Option<Vec<(T, T)>> {
+        (internal.len() == self.bounds.len()).then(|| {
+            self.bounds
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, bound)| {
+                    let coordinate = internal.get(index);
+                    (
+                        Self::first_derivative(bound, coordinate),
+                        Self::second_derivative(bound, coordinate),
+                    )
+                })
+                .collect()
+        })
+    }
+
     fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
         if internal.len() != self.bounds.len() {
             return None;
@@ -1060,6 +1160,14 @@ where
             jacobian.set(index, index, T::one() / self.multipliers.get(index));
         }
         jacobian
+    }
+
+    fn coordinate_derivatives(&self, internal: &Vector<T, B>) -> Option<Vec<(T, T)>> {
+        (internal.len() == self.multipliers.len()).then(|| {
+            (0..internal.len())
+                .map(|index| (T::one() / self.multipliers.get(index), T::zero()))
+                .collect()
+        })
     }
 
     fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
@@ -1550,6 +1658,80 @@ mod tests {
         let chain = ParabolicEmbedding.then(scale);
         let hessian = chain.to_external_component_hessian(1, &[1.0].into());
         assert_eq!(hessian.get(0, 0), 6.0);
+    }
+
+    fn check_coordinate_pullbacks<T: RealScalar, B: LinearAlgebra<T>>() {
+        let t = T::literal;
+        let bounds = Bounds::<T, B>::new([
+            (t(-3.0), t(4.0)),
+            (t(-2.0), T::infinity()),
+            (-T::infinity(), t(5.0)),
+            (-T::infinity(), T::infinity()),
+        ])
+        .unwrap();
+        let scale =
+            ScaleTransform::<T, B>::from_multipliers([t(-0.5), t(3.0), t(1.0), t(0.25)]).unwrap();
+        let chain = scale.clone().then(bounds.clone()).then(scale.clone());
+        let boxed: Box<dyn Transform<T, B>> = Box::new(chain);
+        let internal = [t(0.4), t(-0.7), t(1.2), t(0.2)].into();
+        let external_gradient = [t(-1.0), t(2.0), t(0.1), t(4.0)].into();
+        let external_hessian = Matrix::from_vec(
+            4,
+            4,
+            (1..=16).map(|value| t(f64::from(value) / 10.0)).collect(),
+        );
+        let close = |actual: T, expected: T| {
+            let tolerance = t(32.0) * T::epsilon() * (T::one() + expected.abs());
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "{actual} != {expected}"
+            );
+        };
+
+        for transform in [&bounds as &dyn Transform<T, B>, &scale, &boxed] {
+            assert!(transform.coordinate_derivatives(&internal).is_some());
+            let jacobian = transform.to_external_jacobian(&internal);
+            let expected_gradient = jacobian.transpose().mul_vec(&external_gradient);
+            let mut expected_hessian = pullback_hessian_with_jacobian(&jacobian, &external_hessian);
+            add_component_hessians(&external_gradient, &mut expected_hessian, |index| {
+                transform.to_external_component_hessian(index, &internal)
+            });
+            let gradient = transform.pullback_gradient(&internal, &external_gradient);
+            let hessian =
+                transform.pullback_hessian(&internal, &external_gradient, &external_hessian);
+            for row in 0..internal.len() {
+                close(gradient.get(row), expected_gradient.get(row));
+                for column in 0..internal.len() {
+                    close(hessian.get(row, column), expected_hessian.get(row, column));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coordinate_pullbacks_agree_with_dense_derivatives() {
+        check_coordinate_pullbacks::<f32, NalgebraProvider>();
+        check_coordinate_pullbacks::<f64, NalgebraProvider>();
+        #[cfg(feature = "backend-ndarray")]
+        {
+            check_coordinate_pullbacks::<f32, crate::NdArrayProvider>();
+            check_coordinate_pullbacks::<f64, crate::NdArrayProvider>();
+        }
+    }
+
+    #[test]
+    fn coordinate_pullback_preserves_dense_nonfinite_propagation() {
+        let transform = ScaleTransform::<f64>::from_parameter_scales([2.0, 3.0]).unwrap();
+        let internal = [0.0, 0.0].into();
+        let gradient = [f64::NAN, 1.0].into();
+        let result = transform.pullback_gradient(&internal, &gradient);
+        assert!(result.get(0).is_nan() && result.get(1).is_nan());
+        let result = transform.pullback_hessian(&internal, &gradient, &Matrix::identity(2));
+        assert!(result.get(0, 0).is_nan() && result.get(1, 1).is_nan());
+
+        let external_hessian = Matrix::from_vec(2, 2, vec![f64::NAN, 0.0, 0.0, 1.0]);
+        let result = transform.pullback_hessian(&internal, &Vector::zeros(2), &external_hessian);
+        assert!(result.get(0, 0).is_nan() && result.get(1, 1).is_nan());
     }
 
     #[test]
