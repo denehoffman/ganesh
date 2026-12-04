@@ -27,4 +27,6 @@ pub use cmaes::{
 
 /// Differential-evolution minimization.
 pub mod differential_evolution;
-pub use differential_evolution::{DifferentialEvolution, DifferentialEvolutionConfig};
+pub use differential_evolution::{
+    BatchedDifferentialEvolution, DifferentialEvolution, DifferentialEvolutionConfig,
+};

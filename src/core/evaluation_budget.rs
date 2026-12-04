@@ -67,6 +67,17 @@ impl EvaluationBudget {
             .map_err(|_| GaneshError::EvaluationLimit { limit: self.limit })
     }
 
+    pub(crate) fn reserve_batch<E>(&self, count: usize) -> GaneshResult<(), E> {
+        self.attempted
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |attempted| {
+                attempted
+                    .checked_add(count)
+                    .filter(|&total| total <= self.limit)
+            })
+            .map(|_| ())
+            .map_err(|_| GaneshError::EvaluationLimit { limit: self.limit })
+    }
+
     /// Wrap a value-only cost function or log density. Derivatives requested from the adapter
     /// are computed with the trait's default finite differences, with a reservation per probe.
     pub const fn value_only<'a, P>(&'a self, problem: &'a P) -> BudgetedObjective<'a, P> {
