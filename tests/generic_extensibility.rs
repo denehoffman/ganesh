@@ -1,6 +1,7 @@
 use ganesh::algorithms::gradient_free::NelderMead;
-use ganesh::traits::{Algorithm, CostFunction};
-use ganesh::{LinearAlgebra, LinearSolve, RealScalar, Vector};
+use ganesh::algorithms::least_squares::LevenbergMarquardt;
+use ganesh::traits::{Algorithm, CostFunction, ResidualEvaluation};
+use ganesh::{LinearAlgebra, LinearSolve, QrLeastSquares, RealScalar, Vector};
 use std::convert::Infallible;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
@@ -101,6 +102,8 @@ struct DenseMatrix {
 
 #[derive(Clone, Copy, Debug)]
 struct VecProvider;
+
+impl QrLeastSquares<Wrapped> for VecProvider {}
 
 impl LinearAlgebra<Wrapped> for VecProvider {
     type VectorStorage = Vec<Wrapped>;
@@ -279,6 +282,23 @@ fn downstream_scalar_and_provider_run_public_algorithm() {
         .unwrap();
 
     assert!(result.fx.0 < 1.0e-3, "unexpected objective: {}", result.fx);
+}
+
+#[test]
+fn downstream_scalar_and_provider_run_least_squares_with_the_default_qr() {
+    let problem = |x: &Vector<Wrapped, VecProvider>, _: &()| {
+        let residual = x.get(0) + x.get(1) - Wrapped(2.0);
+        Ok::<_, Infallible>(ResidualEvaluation {
+            residuals: [residual, Wrapped(3.0) * residual].into(),
+            jacobian: None,
+        })
+    };
+    let result = LevenbergMarquardt::<Wrapped, VecProvider>::default()
+        .process_default(&problem, &(), [Wrapped(0.0), Wrapped(0.0)])
+        .unwrap();
+    assert!(result.fit.message.success());
+    assert!(result.fit.fx.0 < 1e-20);
+    assert_eq!(result.jacobian_rank, 1);
 }
 
 #[test]

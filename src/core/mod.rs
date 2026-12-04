@@ -35,7 +35,7 @@ pub mod linalg;
 pub use linalg::NdArrayProvider;
 pub use linalg::{
     Determinant, LinearAlgebra, LinearSolve, LuSolver, Matrix, NalgebraProvider, PseudoInverse,
-    Scalar, SymmetricEigen, Vector,
+    QrLeastSquares, Scalar, SymmetricEigen, Vector,
 };
 
 /// [`Point`] type for defining a point in the parameter space.

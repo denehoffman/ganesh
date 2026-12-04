@@ -51,12 +51,13 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Share parameter-name setters and validate tolerances, sampler move mixtures, and chain retention in Rust and Python (§3.10, `4faa20f`).
 - [x] Add fallible and infallible closure objectives with numerical or fused analytical gradients (§3.9, `f5e8d1e`).
 - [x] Add a checked rectangular affine parameter map and projected objectives (§9.2, `49bcb33`).
-- [x] Reuse point-local transform derivatives and support weighted curvature (§9.3).
+- [x] Reuse point-local transform derivatives and support weighted curvature (§9.3, `a75b4ae`).
 
 ### New capabilities
 
 - [x] Implement certified finite-box optimization with maryada and add an end-to-end proof and resume example (§2.1, `083ef61`).
-- [ ] Implement dense QR-based Levenberg–Marquardt and validate against NIST reference fits (§4.1).
+- [x] Add scalar- and backend-generic dense Levenberg–Marquardt with QR solves, rank diagnostics, and NIST reference fits (§4.1).
+- [ ] Add observation weights and robust losses for least squares (§4.1).
 - [ ] Add fixed-parameter and affine profile likelihood with per-point fit outcomes (§4.6, §9.1).
 - [ ] Extend benchmark reporting with evaluation-to-target statistics and repeatable run metadata (§5.1).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
