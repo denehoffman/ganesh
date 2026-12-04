@@ -44,6 +44,6 @@ pub use status::{ProgressStatus, Status, StatusMessage, StatusType, StopReason};
 /// Scalar- and linear-algebra-generic coordinate transforms.
 pub mod transform;
 pub use transform::{
-    Bounds, IdentityTransform, PeriodicTransform, ScalarBound, ScaleTransform, Transform,
-    TransformChain, TransformedProblem,
+    Bounds, IdentityTransform, PeriodicTransform, PreparedTransform, ScalarBound, ScaleTransform,
+    Transform, TransformChain, TransformEvaluation, TransformedProblem,
 };

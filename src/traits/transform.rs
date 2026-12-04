@@ -35,6 +35,51 @@ pub(crate) fn check_checkpoint_transform<T: RealScalar, B: LinearAlgebra<T>>(
     )
 }
 
+/// The mapped coordinates and any derivative work prepared for one evaluation point.
+pub enum TransformEvaluation<'a, T: RealScalar, B: LinearAlgebra<T>> {
+    /// External coordinates, with derivatives supplied by the original transform.
+    Mapped(Vector<T, B>),
+    /// External coordinates and derivative data supplied by a point-specific implementation.
+    Prepared(Box<dyn PreparedTransform<T, B> + 'a>),
+}
+
+/// Derivative data for a single pair of internal and external coordinates.
+///
+/// A transform can keep expensive intermediates here for the duration of one objective call.
+/// The Jacobian and curvature can be computed lazily so an evaluation that returns an error
+/// or requires only first derivatives need only compute the data it uses.
+pub trait PreparedTransform<T: RealScalar, B: LinearAlgebra<T>> {
+    /// External coordinates at the prepared point.
+    fn external(&self) -> &Vector<T, B>;
+
+    /// The external-by-internal Jacobian at the prepared point.
+    fn jacobian(&self) -> &Matrix<T, B>;
+
+    /// Add the weighted sum of external component Hessians to an internal-space Hessian.
+    fn add_weighted_component_hessians(&self, weights: &Vector<T, B>, hessian: &mut Matrix<T, B>);
+}
+
+fn pullback_hessian_with_jacobian<T: RealScalar, B: LinearAlgebra<T>>(
+    jacobian: &Matrix<T, B>,
+    external_hessian: &Matrix<T, B>,
+) -> Matrix<T, B> {
+    jacobian
+        .transpose()
+        .mul_mat(external_hessian)
+        .mul_mat(jacobian)
+}
+
+fn add_component_hessians<T: RealScalar, B: LinearAlgebra<T>>(
+    weights: &Vector<T, B>,
+    hessian: &mut Matrix<T, B>,
+    component_hessian: impl Fn(usize) -> Matrix<T, B>,
+) {
+    for component in 0..weights.len() {
+        let contribution = component_hessian(component).scale(weights.get(component));
+        *hessian = &*hessian + &contribution;
+    }
+}
+
 /// A differentiable coordinate transform used by linear-algebra-generic algorithms.
 ///
 /// Transformed solvers work in internal coordinates, then convert to external coordinates for
@@ -88,6 +133,14 @@ where
     /// Jacobian of `to_external` at `internal`.
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B>;
 
+    /// Map a point for an objective call that may also request derivatives.
+    ///
+    /// The default uses the transform's usual mapping and pullbacks. An override can return
+    /// [`TransformEvaluation::Prepared`] to supply derivatives from the same intermediates.
+    fn prepare<'a>(&'a self, internal: &'a Vector<T, B>) -> TransformEvaluation<'a, T, B> {
+        TransformEvaluation::Mapped(self.to_external(internal))
+    }
+
     /// Log absolute determinant of the internal-to-external Jacobian for sampling.
     ///
     /// Implement this for a one-to-one, same-dimensional map between sampling
@@ -124,17 +177,24 @@ where
         external_hessian: &Matrix<T, B>,
     ) -> Matrix<T, B> {
         let jacobian = self.to_external_jacobian(internal);
-        let mut hessian = jacobian
-            .transpose()
-            .mul_mat(external_hessian)
-            .mul_mat(&jacobian);
-        for component in 0..external_gradient.len() {
-            let contribution = self
-                .to_external_component_hessian(component, internal)
-                .scale(external_gradient.get(component));
-            hessian = &hessian + &contribution;
-        }
+        let mut hessian = pullback_hessian_with_jacobian(&jacobian, external_hessian);
+        self.add_weighted_component_hessians(internal, external_gradient, &mut hessian);
         hessian
+    }
+
+    /// Add the weighted sum of external component Hessians to an internal-space Hessian.
+    ///
+    /// The default computes each component separately. You can override this method when
+    /// the sum is cheaper to compute directly.
+    fn add_weighted_component_hessians(
+        &self,
+        internal: &Vector<T, B>,
+        weights: &Vector<T, B>,
+        hessian: &mut Matrix<T, B>,
+    ) {
+        add_component_hessians(weights, hessian, |component| {
+            self.to_external_component_hessian(component, internal)
+        });
     }
 }
 
@@ -167,6 +227,10 @@ where
         (**self).to_external_jacobian(internal)
     }
 
+    fn prepare<'a>(&'a self, internal: &'a Vector<T, B>) -> TransformEvaluation<'a, T, B> {
+        (**self).prepare(internal)
+    }
+
     fn log_abs_det_jacobian(&self, internal: &Vector<T, B>) -> Option<T> {
         (**self).log_abs_det_jacobian(internal)
     }
@@ -177,6 +241,15 @@ where
         internal: &Vector<T, B>,
     ) -> Matrix<T, B> {
         (**self).to_external_component_hessian(component, internal)
+    }
+
+    fn add_weighted_component_hessians(
+        &self,
+        internal: &Vector<T, B>,
+        weights: &Vector<T, B>,
+        hessian: &mut Matrix<T, B>,
+    ) {
+        (**self).add_weighted_component_hessians(internal, weights, hessian);
     }
 }
 
@@ -1005,6 +1078,77 @@ where
     ) -> Matrix<T, B> {
         Matrix::zeros(internal.len(), internal.len())
     }
+
+    fn add_weighted_component_hessians(
+        &self,
+        internal: &Vector<T, B>,
+        weights: &Vector<T, B>,
+        hessian: &mut Matrix<T, B>,
+    ) {
+        // Linear scaling has no curvature. Keep the component calculation for
+        // nonfinite weights so invalid derivatives retain their usual propagation.
+        if !weights.all_finite() {
+            add_component_hessians(weights, hessian, |component| {
+                self.to_external_component_hessian(component, internal)
+            });
+        }
+    }
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> TransformEvaluation<'_, T, B> {
+    /// External coordinates at this evaluation point.
+    pub fn external(&self) -> &Vector<T, B> {
+        match self {
+            Self::Mapped(external) => external,
+            Self::Prepared(point) => point.external(),
+        }
+    }
+
+    fn pullback_gradient(
+        &self,
+        transform: &dyn Transform<T, B>,
+        internal: &Vector<T, B>,
+        gradient: &Vector<T, B>,
+    ) -> Vector<T, B> {
+        match self {
+            Self::Mapped(_) => transform.pullback_gradient(internal, gradient),
+            Self::Prepared(point) => point.jacobian().transpose_mul_vec(gradient),
+        }
+    }
+
+    fn pullback_hessian(
+        &self,
+        transform: &dyn Transform<T, B>,
+        internal: &Vector<T, B>,
+        gradient: &Vector<T, B>,
+        hessian: &Matrix<T, B>,
+    ) -> Matrix<T, B> {
+        match self {
+            Self::Mapped(_) => transform.pullback_hessian(internal, gradient, hessian),
+            Self::Prepared(point) => {
+                let mut pulled_back = pullback_hessian_with_jacobian(point.jacobian(), hessian);
+                point.add_weighted_component_hessians(gradient, &mut pulled_back);
+                pulled_back
+            }
+        }
+    }
+
+    fn pullback_derivatives(
+        &self,
+        transform: &dyn Transform<T, B>,
+        internal: &Vector<T, B>,
+        gradient: &Vector<T, B>,
+        hessian: &Matrix<T, B>,
+    ) -> GradientHessian<T, B> {
+        let Self::Prepared(point) = self else {
+            let hessian = transform.pullback_hessian(internal, gradient, hessian);
+            return (transform.pullback_gradient(internal, gradient), hessian);
+        };
+        let jacobian = point.jacobian();
+        let mut pulled_back = pullback_hessian_with_jacobian(jacobian, hessian);
+        point.add_weighted_component_hessians(gradient, &mut pulled_back);
+        (jacobian.transpose_mul_vec(gradient), pulled_back)
+    }
 }
 
 /// Objective adapter that presents external-space functions in internal coordinates.
@@ -1132,30 +1276,35 @@ where
         args: &U,
     ) -> Result<(T, Vector<T, B>), E> {
         if let Some(transform) = self.transform {
-            let external = transform.to_external(internal);
-            let (fx, gradient) = self.problem.evaluate_with_gradient(&external, args)?;
-            Ok((fx, transform.pullback_gradient(internal, &gradient)))
+            let point = transform.prepare(internal);
+            let (fx, gradient) = self
+                .problem
+                .evaluate_with_gradient(point.external(), args)?;
+            Ok((fx, point.pullback_gradient(transform, internal, &gradient)))
         } else {
             self.problem.evaluate_with_gradient(internal, args)
         }
     }
 
     fn gradient(&self, internal: &Vector<T, B>, args: &U) -> Result<Vector<T, B>, E> {
-        let external = self.to_external(internal);
-        let gradient = self.problem.gradient(&external, args)?;
-        Ok(self.transform.map_or_else(
-            || gradient.clone(),
-            |transform| transform.pullback_gradient(internal, &gradient),
-        ))
+        let Some(transform) = self.transform else {
+            return self.problem.gradient(internal, args);
+        };
+        let point = transform.prepare(internal);
+        let gradient = self.problem.gradient(point.external(), args)?;
+        Ok(point.pullback_gradient(transform, internal, &gradient))
     }
 
     fn hessian(&self, internal: &Vector<T, B>, args: &U) -> Result<Matrix<T, B>, E> {
-        let external = self.to_external(internal);
-        let (gradient, hessian) = self.problem.gradient_with_hessian(&external, args)?;
-        Ok(self.transform.map_or_else(
-            || hessian.clone(),
-            |transform| transform.pullback_hessian(internal, &gradient, &hessian),
-        ))
+        let Some(transform) = self.transform else {
+            return self
+                .problem
+                .gradient_with_hessian(internal, args)
+                .map(|(_, hessian)| hessian);
+        };
+        let point = transform.prepare(internal);
+        let (gradient, hessian) = self.problem.gradient_with_hessian(point.external(), args)?;
+        Ok(point.pullback_hessian(transform, internal, &gradient, &hessian))
     }
 
     fn gradient_with_hessian(
@@ -1166,11 +1315,9 @@ where
         let Some(transform) = self.transform else {
             return self.problem.gradient_with_hessian(internal, args);
         };
-        let external = transform.to_external(internal);
-        let (gradient, hessian) = self.problem.gradient_with_hessian(&external, args)?;
-        let hessian = transform.pullback_hessian(internal, &gradient, &hessian);
-        let gradient = transform.pullback_gradient(internal, &gradient);
-        Ok((gradient, hessian))
+        let point = transform.prepare(internal);
+        let (gradient, hessian) = self.problem.gradient_with_hessian(point.external(), args)?;
+        Ok(point.pullback_derivatives(transform, internal, &gradient, &hessian))
     }
 
     fn evaluate_with_gradient_and_hessian(
@@ -1183,12 +1330,12 @@ where
                 .problem
                 .evaluate_with_gradient_and_hessian(internal, args);
         };
-        let external = transform.to_external(internal);
+        let point = transform.prepare(internal);
         let (value, gradient, hessian) = self
             .problem
-            .evaluate_with_gradient_and_hessian(&external, args)?;
-        let hessian = transform.pullback_hessian(internal, &gradient, &hessian);
-        let gradient = transform.pullback_gradient(internal, &gradient);
+            .evaluate_with_gradient_and_hessian(point.external(), args)?;
+        let (gradient, hessian) =
+            point.pullback_derivatives(transform, internal, &gradient, &hessian);
         Ok((value, gradient, hessian))
     }
 }
@@ -1214,8 +1361,9 @@ where
 mod tests {
     use super::*;
     use crate::core::NalgebraProvider;
-    use std::cell::Cell;
+    use std::cell::{Cell, OnceCell};
     use std::convert::Infallible;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     struct FlatLogDensity;
 
@@ -1428,6 +1576,93 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct CountedEmbedding {
+        preparations: AtomicUsize,
+        jacobians: AtomicUsize,
+        weighted_curvatures: AtomicUsize,
+    }
+
+    impl Transform<f64, NalgebraProvider> for CountedEmbedding {
+        fn to_external(&self, internal: &Vector) -> Vector {
+            ParabolicEmbedding.to_external(internal)
+        }
+
+        fn to_internal(&self, external: &Vector) -> Vector {
+            ParabolicEmbedding.to_internal(external)
+        }
+
+        fn to_external_jacobian(&self, internal: &Vector) -> Matrix {
+            ParabolicEmbedding.to_external_jacobian(internal)
+        }
+
+        fn to_external_component_hessian(&self, component: usize, internal: &Vector) -> Matrix {
+            ParabolicEmbedding.to_external_component_hessian(component, internal)
+        }
+
+        fn prepare<'a>(
+            &'a self,
+            internal: &'a Vector,
+        ) -> TransformEvaluation<'a, f64, NalgebraProvider> {
+            self.preparations.fetch_add(1, Relaxed);
+            TransformEvaluation::Prepared(Box::new(PreparedEmbedding {
+                external: self.to_external(internal),
+                jacobian: OnceCell::new(),
+                transform: self,
+            }))
+        }
+    }
+
+    struct PreparedEmbedding<'a> {
+        external: Vector,
+        jacobian: OnceCell<Matrix>,
+        transform: &'a CountedEmbedding,
+    }
+
+    impl PreparedTransform<f64, NalgebraProvider> for PreparedEmbedding<'_> {
+        fn external(&self) -> &Vector {
+            &self.external
+        }
+
+        fn jacobian(&self) -> &Matrix {
+            self.jacobian.get_or_init(|| {
+                self.transform.jacobians.fetch_add(1, Relaxed);
+                ParabolicEmbedding.to_external_jacobian(&self.external)
+            })
+        }
+
+        fn add_weighted_component_hessians(&self, weights: &Vector, hessian: &mut Matrix) {
+            self.transform.weighted_curvatures.fetch_add(1, Relaxed);
+            hessian.set(0, 0, 2.0_f64.mul_add(weights.get(1), hessian.get(0, 0)));
+        }
+    }
+
+    #[test]
+    fn prepared_transforms_share_derivatives_within_each_fused_call() {
+        let transform = CountedEmbedding::default();
+        let objective = FusedQuadratic::default();
+        let wrapped = TransformedProblem::new(&objective, Some(&transform));
+        let input = [2.0].into();
+        assert_eq!(wrapped.evaluate(&input, &()).unwrap(), 20.0);
+        assert_eq!(transform.preparations.load(Relaxed), 0);
+
+        let (value, gradient, hessian) = wrapped
+            .evaluate_with_gradient_and_hessian(&input, &())
+            .unwrap();
+        assert_eq!(
+            (value, gradient.get(0), hessian.get(0, 0)),
+            (20.0, 36.0, 50.0)
+        );
+        let (gradient, hessian) = wrapped.gradient_with_hessian(&[3.0].into(), &()).unwrap();
+        assert_eq!((gradient.get(0), hessian.get(0, 0)), (114.0, 110.0));
+
+        assert_eq!(objective.value_gradient_hessian_calls.get(), 1);
+        assert_eq!(objective.gradient_hessian_calls.get(), 1);
+        assert_eq!(transform.preparations.load(Relaxed), 2);
+        assert_eq!(transform.jacobians.load(Relaxed), 2);
+        assert_eq!(transform.weighted_curvatures.load(Relaxed), 2);
+    }
+
     struct CircularObjective {
         target: f64,
     }
@@ -1457,6 +1692,23 @@ mod tests {
         assert_eq!(problem.evaluate(&x, &()).unwrap(), 5.0);
         assert_eq!(problem.gradient(&x, &()).unwrap().to_vec(), vec![2.0, 4.0]);
         assert_eq!(problem.hessian(&x, &()).unwrap().get(0, 0), 2.0);
+    }
+
+    #[test]
+    fn scale_curvature_propagates_nonfinite_weights() {
+        let scale = ScaleTransform::from_parameter_scales([2.0]).unwrap();
+        let point: Vector = [1.0].into();
+        let hessian = Matrix::identity(1);
+        assert_eq!(
+            scale
+                .pullback_hessian(&point, &[3.0].into(), &hessian)
+                .get(0, 0),
+            4.0
+        );
+        assert!(scale
+            .pullback_hessian(&point, &[f64::INFINITY].into(), &hessian)
+            .get(0, 0)
+            .is_nan());
     }
 
     #[test]

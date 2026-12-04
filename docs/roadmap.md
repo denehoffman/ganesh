@@ -50,8 +50,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Add borrowed run snapshots, migrate the debug and progress observers, and simplify Python callback dispatch (§3.5, `d2abe70`).
 - [x] Share parameter-name setters and validate tolerances, sampler move mixtures, and chain retention in Rust and Python (§3.10, `4faa20f`).
 - [x] Add fallible and infallible closure objectives with numerical or fused analytical gradients (§3.9, `f5e8d1e`).
-- [x] Add a checked rectangular affine parameter map and projected objectives (§9.2).
-- [ ] Reuse point-local transform derivatives (§9.3).
+- [x] Add a checked rectangular affine parameter map and projected objectives (§9.2, `49bcb33`).
+- [x] Reuse point-local transform derivatives and support weighted curvature (§9.3).
 
 ### New capabilities
 
