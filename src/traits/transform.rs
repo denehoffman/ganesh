@@ -35,6 +35,32 @@ pub(crate) fn check_checkpoint_transform<T: RealScalar, B: LinearAlgebra<T>>(
     )
 }
 
+pub(crate) fn check_checkpoint_position<T: RealScalar, B: LinearAlgebra<T>>(
+    transform: Option<&dyn Transform<T, B>>,
+    internal: &Vector<T, B>,
+    saved_external: &Vector<T, B>,
+    parameter_names: Option<&[String]>,
+) -> GaneshResult<()> {
+    let matches_position = if let Some(transform) = transform {
+        transform.try_to_external(internal)? == *saved_external
+    } else {
+        internal == saved_external
+    };
+    if !matches_position {
+        return Err(GaneshError::ConfigError(
+            "checkpoint coordinate mapping does not match the saved position".into(),
+        ));
+    }
+    if let Some(names) = parameter_names {
+        check_dimension(
+            "checkpoint parameter names",
+            names.len(),
+            saved_external.len(),
+        )?;
+    }
+    Ok(())
+}
+
 /// The mapped coordinates and any derivative work prepared for one evaluation point.
 pub enum TransformEvaluation<'a, T: RealScalar, B: LinearAlgebra<T>> {
     /// External coordinates, with derivatives supplied by the original transform.

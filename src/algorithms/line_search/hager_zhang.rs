@@ -7,7 +7,7 @@ use crate::traits::{Gradient, LineSearch, LineSearchOutput, LineSearchResult, Li
 use std::marker::PhantomData;
 
 /// Generic Hager–Zhang approximate-Wolfe line search.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct HagerZhangLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     delta: T,
     sigma: T,
@@ -16,6 +16,7 @@ pub struct HagerZhangLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = Nalge
     gamma: T,
     max_iterations: usize,
     max_bisects: usize,
+    #[serde(skip)]
     _provider: PhantomData<B>,
 }
 

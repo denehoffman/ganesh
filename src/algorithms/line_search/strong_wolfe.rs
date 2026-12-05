@@ -8,7 +8,8 @@ use crate::traits::{Gradient, LineSearch, LineSearchResult, LineSearchStart};
 ///
 /// This is a dispatch choice, not a third line-search algorithm. It defaults to
 /// [`MoreThuenteLineSearch`] and can instead hold [`HagerZhangLineSearch`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(bound(serialize = "T: serde::Serialize"))]
 pub enum StrongWolfeLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// Moré–Thuente strong-Wolfe search.
     MoreThuente(MoreThuenteLineSearch<T, B>),

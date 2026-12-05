@@ -9,8 +9,8 @@ pub use callbacks::{Callbacks, DebugObserver, MaxSteps, ProgressObserver};
 /// Checkpoint helpers and signal-triggered checkpointing utilities.
 pub mod checkpoints;
 pub use checkpoints::{
-    AtomicCheckpointSignal, CheckpointAction, CheckpointOnSignal, CheckpointStore,
-    CtrlCCheckpointSignal,
+    AtomicCheckpointSignal, CheckpointAction, CheckpointFile, CheckpointOnSignal, CheckpointStore,
+    CtrlCCheckpointSignal, DiskCheckpoint,
 };
 
 /// Diagnostics computed from retained MCMC chains.

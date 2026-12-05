@@ -49,9 +49,9 @@ pub(crate) fn ganesh_error(error: crate::error::GaneshError) -> PyErr {
             GaneshConfigError::new_err(error.to_string())
         }
         GaneshError::FiniteDifference(error) => GaneshNumericalError::new_err(error.to_string()),
-        error @ (GaneshError::EvaluationLimit { .. } | GaneshError::SampleOutput(_)) => {
-            exceptions::GaneshError::new_err(error.to_string())
-        }
+        error @ (GaneshError::EvaluationLimit { .. }
+        | GaneshError::SampleOutput(_)
+        | GaneshError::CheckpointIo(_)) => exceptions::GaneshError::new_err(error.to_string()),
         GaneshError::Evaluation(error) => match error {},
     }
 }
