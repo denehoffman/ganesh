@@ -4,7 +4,7 @@
 
 use crate::algorithms::mcmc::{
     aies::validate_walkers, centered_walkers, ensemble_groups, validate_move_weight,
-    ChainStorageMode, EnsembleStatus, MoveMixture,
+    ChainStorageMode, EnsembleStatus, MoveMixture, SampleStream,
 };
 use crate::core::{
     utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, MaxSteps,
@@ -15,7 +15,7 @@ use crate::traits::{
     Algorithm, LogDensity, StopReason, SupportsParameterNames, Transform, TransformedProblem,
 };
 use fastrand::Rng;
-use std::{cell::OnceCell, marker::PhantomData};
+use std::{cell::OnceCell, marker::PhantomData, ops::ControlFlow};
 
 mod dpgm {
     //! Dirichlet Process Gaussian Mixture
@@ -454,6 +454,7 @@ pub struct ESSConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvid
     direction_scale: T,
     /// Chain retention policy.
     chain_storage: ChainStorageMode,
+    sample_stream: Option<SampleStream<T, B>>,
     /// Optional names for the sampled parameters.
     parameter_names: Option<Vec<String>>,
     /// Optional coordinate transform.
@@ -479,6 +480,7 @@ where
             adaptive_steps: 0,
             direction_scale: T::one(),
             chain_storage: ChainStorageMode::default(),
+            sample_stream: None,
             parameter_names: None,
             transform: None,
         }
@@ -575,6 +577,12 @@ where
     /// Select how much chain history is retained.
     pub const fn with_chain_storage(mut self, chain_storage: ChainStorageMode) -> Self {
         self.chain_storage = chain_storage;
+        self
+    }
+
+    /// Send selected completed sweeps to an output callback.
+    pub fn with_sample_stream(mut self, stream: SampleStream<T, B>) -> Self {
+        self.sample_stream = Some(stream);
         self
     }
 
@@ -861,19 +869,21 @@ where
                     self.direction_scale * T::literal(2.0 * expansion_steps as f64 / total as f64);
             }
         }
-        status.chain_steps += 1;
-        let external = status
-            .walkers
-            .iter()
-            .map(|walker| transformed.to_external(walker))
-            .collect();
-        status.retain_walkers(external);
         match selected_move {
             ESSMove::Differential => status.message.step_with_message("Differential Move"),
             ESSMove::Gaussian => status.message.step_with_message("Gaussian Move"),
             ESSMove::Global { .. } => status.message.step_with_message("Global Move"),
         }
+        status.finish_sweep(config.transform.as_deref(), config.sample_stream.as_ref());
         Ok(())
+    }
+
+    fn check_termination(
+        &self,
+        status: &mut EnsembleStatus<T, B>,
+        _config: &Self::Config,
+    ) -> ControlFlow<()> {
+        status.check_sample_output()
     }
 
     fn summarize(
@@ -885,20 +895,7 @@ where
         _init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let walkers = status.chain.len();
-        let steps = status.chain.first().map_or(0, Vec::len);
-        let variables = status
-            .chain
-            .first()
-            .and_then(|walker| walker.first())
-            .map_or(0, Vector::len);
-        Ok(MCMCSummary {
-            parameter_names: config.parameter_names.clone(),
-            message: status.summary_message(),
-            chain: status.chain.clone(),
-            evals: status.evals,
-            dimension: (walkers, steps, variables),
-        })
+        Ok(status.summary(config.parameter_names.clone()))
     }
 
     fn reset(&mut self) {

@@ -4,7 +4,8 @@
 //! [`Algorithm::process`] a different limit with a callback set such as
 //! `Callbacks::empty().with_terminator(MaxSteps(20_000))`. ESS has its own
 //! [limit on attempts to shrink a slice](ESSConfig::with_max_shrink_steps), and
-//! [ChainStorageMode] controls how many draws the sampler retains.
+//! [ChainStorageMode] controls how many draws the sampler retains. You can use
+//! [SampleStream] to process completed sweeps as they arrive.
 //!
 //! You provide the [log density](crate::traits::LogDensity) in external coordinates, which
 //! are also the coordinates of the returned draws. If you use a parameter transform, the
@@ -47,6 +48,8 @@ pub enum ChainStorageMode {
         /// Optionally cap the number of retained samples per walker.
         max_samples: Option<usize>,
     },
+    /// Keep the current ensemble for sampling without retaining any draws.
+    Disabled,
 }
 
 impl ChainStorageMode {
@@ -87,9 +90,23 @@ impl ChainStorageMode {
             Self::Full => None,
             Self::Rolling { window } => Some(window),
             Self::Sampled { max_samples, .. } => max_samples,
+            Self::Disabled => Some(0),
+        }
+    }
+
+    const fn retains(self, step: usize) -> bool {
+        match self {
+            Self::Full | Self::Rolling { .. } => true,
+            Self::Sampled { keep_every, .. } => {
+                step == 0 || (keep_every != 0 && step.is_multiple_of(keep_every))
+            }
+            Self::Disabled => false,
         }
     }
 }
+
+mod stream;
+pub use stream::{SampleStream, SampleSweep};
 
 /// Affine-invariant ensemble sampling.
 pub mod aies;
@@ -301,7 +318,9 @@ where
             return ControlFlow::Continue(());
         }
         let stride = match status.chain_storage {
-            ChainStorageMode::Sampled { keep_every: 0, .. } => return ControlFlow::Continue(()),
+            ChainStorageMode::Disabled | ChainStorageMode::Sampled { keep_every: 0, .. } => {
+                return ControlFlow::Continue(());
+            }
             ChainStorageMode::Sampled { keep_every, .. } => keep_every,
             ChainStorageMode::Full | ChainStorageMode::Rolling { .. } => 1,
         };
@@ -310,7 +329,7 @@ where
             return ControlFlow::Continue(());
         }
         self.last_checked_draw = Some(draw);
-        let retained = status.chain.first().map_or(0, Vec::len);
+        let retained = status.chain.first().map_or(0, |chain| chain.len());
         let discard = (retained as f64 * self.discard) as usize;
         let usable = retained.saturating_sub(discard);
         if usable < 4 {
@@ -542,7 +561,7 @@ mod transition_tests {
     #[test]
     fn autocorrelation_checks_each_thinned_history_once() {
         let mut status = EnsembleStatus {
-            chain: vec![autocorrelation_fixture(256)],
+            chain: vec![autocorrelation_fixture(256).into()],
             chain_steps: 2550,
             chain_storage: ChainStorageMode::Sampled {
                 keep_every: 10,
@@ -561,7 +580,7 @@ mod transition_tests {
         assert!(check_autocorrelation(&mut term, &mut status).is_continue());
         assert_eq!(term.taus.len(), 1);
         status.chain_steps += 9;
-        status.chain[0].push([0.0].into());
+        status.chain[0].push_back([0.0].into());
         assert!(check_autocorrelation(&mut term, &mut status).is_break());
         assert!(status.message.success());
     }
@@ -569,7 +588,7 @@ mod transition_tests {
     #[test]
     fn elapsed_sweeps_cannot_make_up_for_a_short_rolling_history() {
         let mut status = EnsembleStatus {
-            chain: vec![autocorrelation_fixture(256)],
+            chain: vec![autocorrelation_fixture(256).into()],
             chain_steps: 10_000,
             chain_storage: ChainStorageMode::Rolling { window: 256 },
             ..Default::default()

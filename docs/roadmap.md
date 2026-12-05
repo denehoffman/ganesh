@@ -66,7 +66,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Add batched CMA-ES with the same response and budget handling and verify agreement with serial CMA-ES (§5.3, `10f61f2`).
 - [x] Add public ask/tell sessions for differential evolution and CMA-ES, with owned candidate batches, checked replies, and whole-batch budgets (§5.3, `d1036cb`).
 - [x] Borrow the input of value-only objective callbacks when no transform is configured (§5.4, `b4f696b`).
-- [x] Use coordinate-wise gradient and Hessian pullbacks for bounds, scaling, and their compositions (§5.4).
+- [x] Use coordinate-wise gradient and Hessian pullbacks for bounds, scaling, and their compositions (§5.4, `f628a9e`).
+- [x] Stream completed AIES and ESS sweeps with optional warmup, stride, and bounded or disabled in-memory retention (§5.5).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -169,6 +170,8 @@ Numerical refactors should have three baselines. Measure a cheap objective where
 In local serial DE runs of 40 generations, borrowing the objective input reduced allocations from 2,087 to 1,103 for an 8-dimensional sphere with 24 candidates and from 10,722 to 5,474 for a 128-dimensional sphere with 128 candidates. The `f32` and `f64` runs took 11–15% less time in 8 dimensions and 4–5% less in 128 dimensions. The trial-buffer experiment cut allocations further and took about 3–4% longer in 128 dimensions than borrowing alone in the earlier comparisons.
 
 Local gradient and Hessian evaluations with a scale followed by mixed bounds used 48 allocations before the coordinate-wise pullback and 13 after it in two dimensions. In 32 dimensions they went from 3,446 to 13 allocations. For the quadratic objective the 32-dimensional `f64` call went from about 793 to 2.3 μs. With 64 trigonometric terms per coordinate it went from about 838 to 50 μs. These timings cover one derivative evaluation through `TransformedProblem`.
+
+A local AIES run of 32,000 sweeps with 12 walkers in four dimensions took 20.49 to 2.64 μs per sweep with a 4,096-draw rolling window after switching to a deque. Full retention took about 4.7 μs per sweep and peaked at 61.5 MiB of process memory. Streaming all 384,000 walker positions with retention disabled peaked at 2.9 MiB. Buffered CSV output took 9.08 μs per sweep end to end and produced about 152 MB/s during the output callbacks and final flush.
 
 ## 6. Rust ecosystem and usability
 

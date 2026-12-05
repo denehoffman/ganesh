@@ -25,6 +25,9 @@ pub enum GaneshError<E = Infallible> {
     /// The problem callback returned an error during evaluation.
     #[error("Problem evaluation failed: {0}")]
     Evaluation(E),
+    /// An I/O error while exporting samples.
+    #[error("Sample output failed: {0}")]
+    SampleOutput(#[from] std::io::Error),
 }
 
 impl<E> GaneshError<E> {
@@ -49,6 +52,7 @@ impl GaneshError {
             Self::FiniteDifference(error) => GaneshError::FiniteDifference(error),
             Self::EvaluationLimit { limit } => GaneshError::EvaluationLimit { limit },
             Self::Evaluation(error) => match error {},
+            Self::SampleOutput(error) => GaneshError::SampleOutput(error),
         }
     }
 }
