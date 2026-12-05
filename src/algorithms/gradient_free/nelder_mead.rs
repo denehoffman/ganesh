@@ -2,15 +2,19 @@
 
 use crate::algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit};
 use crate::core::{
-    Callbacks, EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider, RealScalar, Vector,
+    Callbacks, DiskCheckpoint, EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider,
+    RealScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
-use crate::traits::transform::{check_checkpoint_transform, check_dimension};
+use crate::traits::transform::{
+    check_checkpoint_position, check_checkpoint_transform, check_dimension,
+};
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, CostFunction, Status, StopReason, SupportsParameterNames,
     Terminator, Transform, TransformedProblem,
 };
-use std::{marker::PhantomData, ops::ControlFlow};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{any::type_name, marker::PhantomData, ops::ControlFlow};
 
 #[derive(Clone, Debug)]
 struct Vertex<T, B>
@@ -29,7 +33,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> SupportsParameterNames for NelderMeadCo
 }
 
 /// Selects how an improving expansion step chooses its replacement vertex.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum SimplexExpansionMethod {
     /// Keep the better of the reflected and expanded vertices.
     #[default]
@@ -325,7 +329,11 @@ pub struct NelderMead<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvide
 }
 
 /// Step-boundary checkpoint for [`NelderMead`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(bound(
+    serialize = "T: Serialize, B::VectorStorage: Serialize",
+    deserialize = "T: Deserialize<'de>, B::VectorStorage: Deserialize<'de>"
+))]
 pub struct NelderMeadCheckpoint<T: RealScalar, B: LinearAlgebra<T>> {
     simplex: Vec<(Vector<T, B>, T)>,
     coordinate_sum: Vector<T, B>,
@@ -334,6 +342,46 @@ pub struct NelderMeadCheckpoint<T: RealScalar, B: LinearAlgebra<T>> {
     relative_volume: T,
     status: GradientFreeStatus<T, B>,
     next_step: usize,
+}
+
+impl<T, B> DiskCheckpoint<NelderMeadConfig<T, B>> for NelderMeadCheckpoint<T, B>
+where
+    T: RealScalar + Serialize + DeserializeOwned,
+    B: LinearAlgebra<T>,
+    B::VectorStorage: Serialize + DeserializeOwned,
+{
+    const SCHEMA: &'static str = "nelder-mead";
+    const VERSION: u32 = 1;
+
+    fn configuration(config: &NelderMeadConfig<T, B>) -> impl Serialize {
+        (
+            type_name::<(T, B)>(),
+            config.reflection,
+            config.expansion,
+            config.contraction,
+            config.shrink,
+            config.initial_step,
+            config.initial_zero_step,
+            config.expansion_method,
+            config.initial_simplex.as_deref(),
+            config.parameter_names.as_deref(),
+            config.transform.is_some(),
+            config
+                .transform
+                .as_deref()
+                .and_then(Transform::parameter_bounds),
+        )
+    }
+
+    fn validate_for_file(&self, config: &NelderMeadConfig<T, B>) -> GaneshResult<()> {
+        self.validate(config)?;
+        check_checkpoint_position(
+            config.transform.as_deref(),
+            &self.simplex[0].0,
+            &self.status.x,
+            config.parameter_names.as_deref(),
+        )
+    }
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> NelderMeadCheckpoint<T, B> {

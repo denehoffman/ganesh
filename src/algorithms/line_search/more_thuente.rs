@@ -14,12 +14,13 @@ use std::marker::PhantomData;
 /// At that limit, an Armijo-decreasing step with a negative directional derivative
 /// is also accepted: a constrained minimum can occur before the strong-Wolfe
 /// curvature condition can be met. Interior steps must satisfy both conditions.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct MoreThuenteLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     max_iterations: usize,
     max_zoom: usize,
     c1: T,
     c2: T,
+    #[serde(skip)]
     _provider: PhantomData<B>,
 }
 

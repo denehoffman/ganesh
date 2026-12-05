@@ -8,7 +8,7 @@ use ndarray::{Array1, Array2};
 use ndarray_linalg::{
     Determinant as NdDeterminant, Eigh, Factorize, Inverse, LUFactorized, Lapack, Solve, UPLO,
 };
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 use std::ops::{Add, Div, Mul, Neg, Sub};
@@ -267,6 +267,17 @@ where
         S: Serializer,
     {
         self.storage.serialize(serializer)
+    }
+}
+
+impl<'de, T, B> Deserialize<'de> for Vector<T, B>
+where
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+    B::VectorStorage: Deserialize<'de>,
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        B::VectorStorage::deserialize(deserializer).map(Self::from_storage)
     }
 }
 
@@ -594,6 +605,17 @@ where
         S: Serializer,
     {
         self.storage.serialize(serializer)
+    }
+}
+
+impl<'de, T, B> Deserialize<'de> for Matrix<T, B>
+where
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+    B::MatrixStorage: Deserialize<'de>,
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        B::MatrixStorage::deserialize(deserializer).map(Self::from_storage)
     }
 }
 

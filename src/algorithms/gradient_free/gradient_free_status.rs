@@ -6,10 +6,15 @@ use crate::{
     error::GaneshError,
     traits::{ProgressStatus, Status, StatusMessage, StopReason, Transform},
 };
+use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 
 /// Scalar- and linear-algebra-generic status for derivative-free minimizers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(bound(
+    serialize = "T: Serialize, B::VectorStorage: Serialize",
+    deserialize = "T: Deserialize<'de>, B::VectorStorage: Deserialize<'de>"
+))]
 pub struct GradientFreeStatus<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// Current status message.
     pub message: StatusMessage,

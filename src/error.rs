@@ -28,6 +28,9 @@ pub enum GaneshError<E = Infallible> {
     /// An I/O error while exporting samples.
     #[error("Sample output failed: {0}")]
     SampleOutput(#[from] std::io::Error),
+    /// An I/O error while reading or writing a checkpoint file.
+    #[error("Checkpoint file I/O failed: {0}")]
+    CheckpointIo(#[source] std::io::Error),
 }
 
 impl<E> GaneshError<E> {
@@ -53,6 +56,7 @@ impl GaneshError {
             Self::EvaluationLimit { limit } => GaneshError::EvaluationLimit { limit },
             Self::Evaluation(error) => match error {},
             Self::SampleOutput(error) => GaneshError::SampleOutput(error),
+            Self::CheckpointIo(error) => GaneshError::CheckpointIo(error),
         }
     }
 }

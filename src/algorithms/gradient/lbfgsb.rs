@@ -3,17 +3,20 @@
 use crate::algorithms::gradient::GradientStatus;
 use crate::algorithms::line_search::StrongWolfeLineSearch;
 use crate::core::{
-    Callbacks, LinearAlgebra, LinearSolve, LuSolver, Matrix, MinimizationSummary, NalgebraProvider,
-    RealScalar, SymmetricEigen, Vector,
+    Callbacks, DiskCheckpoint, LinearAlgebra, LinearSolve, LuSolver, Matrix, MinimizationSummary,
+    NalgebraProvider, RealScalar, SymmetricEigen, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
-use crate::traits::transform::{check_checkpoint_transform, check_dimension};
+use crate::traits::transform::{
+    check_checkpoint_position, check_checkpoint_transform, check_dimension,
+};
 use crate::traits::{
     Algorithm, CheckpointableAlgorithm, Gradient, LineSearch, LineSearchOutput, LineSearchStart,
     ScalarBound, Status, StopReason, SupportsParameterNames, Terminator, Transform,
     TransformedProblem,
 };
-use std::{marker::PhantomData, ops::ControlFlow, sync::Arc};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{any::type_name, marker::PhantomData, ops::ControlFlow, sync::Arc};
 
 /// Yields positive breakpoints in stable order, deferring the heap until a second
 /// breakpoint is requested. The first interval needs only a minimum scan.
@@ -135,7 +138,7 @@ lbfgsb_terminator!(
 );
 
 /// Controls final Hessian/error estimation for linear-algebra-generic L-BFGS-B.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum LBFGSBErrorMode {
     /// Estimate covariance from the objective Hessian in the reported parameter coordinates.
     /// A failed estimate is reported in [`MinimizationSummary::uncertainty`].
@@ -277,7 +280,11 @@ where
 }
 
 /// Step-boundary checkpoint for linear-algebra-generic L-BFGS-B.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(bound(
+    serialize = "T: Serialize, B::VectorStorage: Serialize, B::MatrixStorage: Serialize",
+    deserialize = "T: Deserialize<'de>, B::VectorStorage: Deserialize<'de>, B::MatrixStorage: Deserialize<'de>"
+))]
 pub struct LBFGSBCheckpoint<T: RealScalar, B: LinearAlgebra<T>> {
     /// Saved parameter vector.
     pub x: Vector<T, B>,
@@ -297,6 +304,45 @@ pub struct LBFGSBCheckpoint<T: RealScalar, B: LinearAlgebra<T>> {
     pub status: GradientStatus<T, B>,
     /// Step index at which processing resumes.
     pub next_step: usize,
+}
+
+impl<T, B, L> DiskCheckpoint<LBFGSBConfig<T, L, B>> for LBFGSBCheckpoint<T, B>
+where
+    T: RealScalar + Serialize + DeserializeOwned,
+    B: LinearAlgebra<T>,
+    B::VectorStorage: Serialize + DeserializeOwned,
+    B::MatrixStorage: Serialize + DeserializeOwned,
+    L: Serialize,
+{
+    const SCHEMA: &'static str = "lbfgsb";
+    const VERSION: u32 = 1;
+
+    fn configuration(config: &LBFGSBConfig<T, L, B>) -> impl Serialize {
+        (
+            type_name::<(T, B, L)>(),
+            config.history_size,
+            config.max_step,
+            config.error_mode,
+            config.bounds.as_deref(),
+            config.parameter_names.as_deref(),
+            config.transform.is_some(),
+            config
+                .transform
+                .as_deref()
+                .and_then(Transform::parameter_bounds),
+            &config.line_search,
+        )
+    }
+
+    fn validate_for_file(&self, config: &LBFGSBConfig<T, L, B>) -> GaneshResult<()> {
+        self.validate(config)?;
+        check_checkpoint_position(
+            config.transform.as_deref(),
+            &self.x,
+            &self.status.x,
+            config.parameter_names.as_deref(),
+        )
+    }
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> LBFGSBCheckpoint<T, B> {
@@ -410,6 +456,8 @@ impl<T: RealScalar, B: LinearAlgebra<T>> HistoryProducts<T, B> {
 /// Hessian. This also applies when you resume from a checkpoint with the original objective and
 /// coordinate mapping. The run returns an error if the budget runs out before the initial value
 /// and gradient are available.
+///
+/// A run that pauses after saving a checkpoint defers final Hessian estimation until completion.
 #[derive(Clone, Debug)]
 pub struct LBFGSB<
     T: RealScalar = f64,
@@ -1099,7 +1147,9 @@ where
         args: &U,
         config: &Self::Config,
     ) -> Result<(), E> {
-        if config.error_mode == LBFGSBErrorMode::ExactHessian {
+        if config.error_mode == LBFGSBErrorMode::ExactHessian
+            && status.message.stop_reason() != Some(StopReason::Checkpoint)
+        {
             status.estimate_uncertainty(
                 || {
                     let transformed = TransformedProblem::new(problem, config.transform.as_deref());

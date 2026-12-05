@@ -6,7 +6,7 @@ use crate::{
     traits::{ScalarBound, StatusMessage, SupportsParameterNames, Transform},
     DVector,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Error as SerdeJsonError;
 use std::fmt::{Debug, Display};
 use tabled::{
@@ -78,7 +78,7 @@ pub trait SummaryExport: Display + Serialize {
 impl<T> SummaryExport for T where T: Display + Serialize {}
 
 /// Why a minimizer could not estimate uncertainty at its final point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum UncertaintyFailure {
@@ -116,11 +116,14 @@ impl Display for UncertaintyFailure {
 }
 
 /// Outcome of optional uncertainty estimation after minimization.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(
     tag = "status",
     rename_all = "snake_case",
-    bound(serialize = "T: Serialize, B::VectorStorage: Serialize, B::MatrixStorage: Serialize")
+    bound(
+        serialize = "T: Serialize, B::VectorStorage: Serialize, B::MatrixStorage: Serialize",
+        deserialize = "T: Deserialize<'de>, B::VectorStorage: Deserialize<'de>, B::MatrixStorage: Deserialize<'de>"
+    )
 )]
 #[non_exhaustive]
 pub enum Uncertainty<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {

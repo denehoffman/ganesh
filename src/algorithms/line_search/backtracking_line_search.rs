@@ -9,10 +9,11 @@ use std::marker::PhantomData;
 /// The initial step is the supplied positive finite cap, or one for an unbounded search
 /// (`None` or positive infinity). If the cap is zero, negative, or `NaN`, the search returns
 /// the starting point without probing.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct BacktrackingLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rho: T,
     c: T,
+    #[serde(skip)]
     _provider: PhantomData<B>,
 }
 

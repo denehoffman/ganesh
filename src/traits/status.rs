@@ -55,6 +55,8 @@ pub enum StopReason {
     Cancelled,
     /// The run paused after saving a checkpoint.
     Checkpoint,
+    /// The checkpoint requested at a completed step could not be saved.
+    CheckpointFailure,
     /// Further progress could not be detected.
     Stagnation,
     /// The solver could not continue with its numerical state.
@@ -85,6 +87,7 @@ impl StopReason {
             Self::StepLimit => "step_limit",
             Self::Cancelled => "cancelled",
             Self::Checkpoint => "checkpoint",
+            Self::CheckpointFailure => "checkpoint_failure",
             Self::Stagnation => "stagnation",
             Self::NumericalFailure => "numerical_failure",
             Self::InvalidInitialization => "invalid_initialization",

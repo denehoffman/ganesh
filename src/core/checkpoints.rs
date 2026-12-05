@@ -1,6 +1,10 @@
+use crate::error::GaneshResult;
 use crate::traits::{AbortSignal, CheckpointableAlgorithm, Status, StopReason, Terminator};
 use parking_lot::Mutex;
 use std::{ops::ControlFlow, sync::Arc};
+
+mod file;
+pub use file::{CheckpointFile, DiskCheckpoint};
 
 /// Action taken after a checkpoint is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,11 +56,32 @@ impl<T> CheckpointStore<T> {
 }
 
 /// A terminator which checkpoints a run when an [`AbortSignal`] is triggered.
+///
+/// The sink can be a closure that takes the saved algorithm state, or a [`CheckpointFile`]
+/// that writes it to disk using the current run configuration. A failed disk save stops
+/// the run with [`StopReason::CheckpointFailure`].
 #[derive(Clone)]
 pub struct CheckpointOnSignal<Sig, Sink> {
     signal: Sig,
     sink: Sink,
     action: CheckpointAction,
+}
+
+trait SaveCheckpoint<D, C> {
+    fn save_checkpoint(&mut self, checkpoint: D, config: &C) -> GaneshResult<()>;
+}
+
+impl<D, C, F: FnMut(D)> SaveCheckpoint<D, C> for F {
+    fn save_checkpoint(&mut self, checkpoint: D, _: &C) -> GaneshResult<()> {
+        self(checkpoint);
+        Ok(())
+    }
+}
+
+impl<D: DiskCheckpoint<C>, C> SaveCheckpoint<D, C> for CheckpointFile {
+    fn save_checkpoint(&mut self, checkpoint: D, config: &C) -> GaneshResult<()> {
+        self.save(&checkpoint, config)
+    }
 }
 
 impl<Sig, Sink> CheckpointOnSignal<Sig, Sink> {
@@ -81,7 +106,7 @@ where
     A: CheckpointableAlgorithm<P, S, U, E, Config = C>,
     S: Status,
     Sig: AbortSignal + Clone,
-    Sink: FnMut(A::Checkpoint) + Clone + Send + Sync + 'static,
+    Sink: SaveCheckpoint<A::Checkpoint, C> + Clone + Send + Sync + 'static,
 {
     fn check_for_termination(
         &mut self,
@@ -90,13 +115,18 @@ where
         _problem: &P,
         status: &mut S,
         _args: &U,
-        _config: &C,
+        config: &C,
     ) -> ControlFlow<()> {
         if self.signal.is_aborted() {
             let checkpoint = algorithm.checkpoint(status, current_step.saturating_add(1));
-            (self.sink)(checkpoint);
+            let result = self.sink.save_checkpoint(checkpoint, config);
             self.signal.reset();
             let message = status.set_message();
+            if let Err(error) = result {
+                message.fail_with_message(error.to_string());
+                message.set_stop_reason(StopReason::CheckpointFailure);
+                return ControlFlow::Break(());
+            }
             message.custom("Checkpoint requested");
             if self.action == CheckpointAction::Stop {
                 message.set_stop_reason(StopReason::Checkpoint);
