@@ -377,6 +377,7 @@ dependencies = [
  "nalgebra",
  "ndarray",
  "ndarray-linalg",
+ "num-dual",
  "numpy",
  "parking_lot",
  "pyo3",
@@ -705,6 +706,18 @@ dependencies = [
  "num-traits",
  "rand",
  "serde",
+]
+
+[[package]]
+name = "num-dual"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3277bc2cc02ea62cff7a33b0a0498e4d1a0745b2e448456c9cdb382848655f9"
+dependencies = [
+ "approx 0.5.1",
+ "nalgebra",
+ "num-traits",
+ "simba",
 ]
 
 [[package]]
