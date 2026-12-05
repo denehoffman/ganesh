@@ -41,6 +41,7 @@ criterion = { version = "6.1.0", package = "codspeed-criterion-compat", features
   "html_reports",
 ] }
 approx = "0.7.0"
+num-dual = "0.16.0"
 
 [features]
 default = []
