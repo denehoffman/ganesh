@@ -828,6 +828,10 @@ impl PyChainStorage {
         Self(ChainStorageMode::Full)
     }
     #[staticmethod]
+    const fn disabled() -> Self {
+        Self(ChainStorageMode::Disabled)
+    }
+    #[staticmethod]
     fn rolling(window: usize) -> PyResult<Self> {
         ChainStorageMode::rolling(window)
             .map(Self)

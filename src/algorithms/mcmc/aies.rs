@@ -2,6 +2,7 @@
 
 use crate::algorithms::mcmc::{
     centered_walkers, ensemble_groups, validate_move_weight, ChainStorageMode, MoveMixture,
+    SampleStream,
 };
 use crate::core::{
     utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary, MaxSteps,
@@ -14,8 +15,7 @@ use crate::traits::{
     SupportsParameterNames, Transform, TransformedProblem,
 };
 use fastrand::Rng;
-use std::marker::PhantomData;
-use std::ops::ControlFlow;
+use std::{collections::VecDeque, marker::PhantomData, ops::ControlFlow};
 
 /// Generic ensemble sampler status and retained chain.
 #[derive(Clone, Debug)]
@@ -26,8 +26,8 @@ pub struct EnsembleStatus<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraP
     pub walkers: Vec<Vector<T, B>>,
     /// Current walker log densities.
     pub log_density: Vec<T>,
-    /// Retained external positions grouped by walker.
-    pub chain: Vec<Vec<Vector<T, B>>>,
+    /// Retained external positions grouped by walker, from oldest to newest.
+    pub chain: Vec<VecDeque<Vector<T, B>>>,
     /// Log-density evaluation counts.
     pub evals: EvalCounts,
     /// Chain retention policy for the current run.
@@ -112,12 +112,28 @@ where
     T: RandomScalar,
     B: LinearAlgebra<T>,
 {
-    pub(super) fn summary_message(&self) -> StatusMessage {
+    pub(super) fn summary(&self, parameter_names: Option<Vec<String>>) -> MCMCSummary<T, B> {
         let mut message = self.message.clone();
         if message.stop_reason() == Some(StopReason::StepLimit) {
             message.status_type = StatusType::Success;
         }
-        message
+        let first_chain = self.chain.first();
+        let steps = first_chain.map_or(0, VecDeque::len);
+        let variables = first_chain
+            .and_then(VecDeque::front)
+            .or_else(|| self.walkers.first())
+            .map_or(0, Vector::len);
+        MCMCSummary {
+            parameter_names,
+            message,
+            chain: self
+                .chain
+                .iter()
+                .map(|walker| walker.iter().cloned().collect())
+                .collect(),
+            evals: self.evals,
+            dimension: (self.chain.len(), steps, variables),
+        }
     }
 
     pub(crate) fn initialize_walkers<P, U, E>(
@@ -163,31 +179,87 @@ where
         }
         (self.walkers, self.chain) = prepared
             .into_iter()
-            .map(|walker| (walker.internal, vec![walker.external]))
+            .map(|walker| {
+                let chain = if storage.retains(0) {
+                    VecDeque::from([walker.external])
+                } else {
+                    VecDeque::new()
+                };
+                (walker.internal, chain)
+            })
             .unzip();
         self.log_density = log_density;
         self.message.initialize();
         Ok(())
     }
 
-    pub(crate) fn retain_walkers(&mut self, external: Vec<Vector<T, B>>) {
-        let retain = match self.chain_storage {
-            ChainStorageMode::Full | ChainStorageMode::Rolling { .. } => true,
-            ChainStorageMode::Sampled { keep_every, .. } => {
-                keep_every != 0 && self.chain_steps.is_multiple_of(keep_every)
+    pub(super) fn finish_sweep(
+        &mut self,
+        transform: Option<&dyn Transform<T, B>>,
+        stream: Option<&SampleStream<T, B>>,
+    ) {
+        self.chain_steps += 1;
+        let stream = stream.filter(|stream| stream.includes(self.chain_steps));
+        // Untransformed output can borrow the live ensemble. When a transform is present,
+        // share the mapped positions between the callback and retention on streamed sweeps.
+        let external: Option<Vec<_>> = stream.and(transform).map(|transform| {
+            self.walkers
+                .iter()
+                .map(|walker| transform.to_external(walker))
+                .collect()
+        });
+        let result = stream.map_or(Ok(()), |stream| {
+            stream.emit(
+                self.chain_steps,
+                external.as_deref().unwrap_or(&self.walkers),
+            )
+        });
+        if self.chain_storage.retains(self.chain_steps) {
+            let limit = self.chain_storage.history_limit();
+            if let Some(external) = external {
+                Self::retain_walkers(&mut self.chain, external, limit);
+            } else {
+                let external = self.walkers.iter().map(|walker| {
+                    transform
+                        .map_or_else(|| walker.clone(), |transform| transform.to_external(walker))
+                });
+                Self::retain_walkers(&mut self.chain, external, limit);
             }
-        };
-        if !retain {
-            return;
         }
-        for (chain, walker) in self.chain.iter_mut().zip(external) {
-            chain.push(walker);
-            if let Some(limit) = self.chain_storage.history_limit() {
-                if chain.len() > limit {
-                    let excess = chain.len() - limit;
-                    chain.drain(..excess);
+        if let Err(error) = result {
+            self.message.fail_with_message(format!(
+                "sample output failed at sweep {}: {error}",
+                self.chain_steps
+            ));
+            self.message
+                .set_stop_reason(StopReason::SampleOutputFailure);
+        }
+    }
+
+    fn retain_walkers(
+        chains: &mut [VecDeque<Vector<T, B>>],
+        external: impl IntoIterator<Item = Vector<T, B>>,
+        limit: Option<usize>,
+    ) {
+        for (chain, walker) in chains.iter_mut().zip(external) {
+            if let Some(limit) = limit {
+                if limit == 0 {
+                    chain.clear();
+                    continue;
+                }
+                if chain.len() >= limit {
+                    chain.drain(..=chain.len() - limit);
                 }
             }
+            chain.push_back(walker);
+        }
+    }
+
+    pub(super) fn check_sample_output(&self) -> ControlFlow<()> {
+        if self.message.stop_reason() == Some(StopReason::SampleOutputFailure) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
     }
 
@@ -283,7 +355,9 @@ where
     }
 
     fn check_invariants(&mut self) -> ControlFlow<()> {
-        if matches!(self.message.status_type, StatusType::Failed)
+        // Output errors stop at the post-step termination check so the completed sweep counts.
+        if (matches!(self.message.status_type, StatusType::Failed)
+            && self.check_sample_output().is_continue())
             || self.message.stop_reason() == Some(StopReason::EvaluationLimit)
         {
             return ControlFlow::Break(());
@@ -322,6 +396,7 @@ pub struct AIESConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvi
     moves: Option<MoveMixture<AIESMove<T>, T>>,
     /// Chain retention policy.
     chain_storage: ChainStorageMode,
+    sample_stream: Option<SampleStream<T, B>>,
     /// Optional names for the sampled parameters.
     parameter_names: Option<Vec<String>>,
     /// Optional coordinate transform.
@@ -344,6 +419,7 @@ where
             stretch_scale: T::literal(2.0),
             moves: None,
             chain_storage: ChainStorageMode::default(),
+            sample_stream: None,
             parameter_names: None,
             transform: None,
         }
@@ -389,6 +465,12 @@ where
     /// Select how much chain history is retained.
     pub const fn with_chain_storage(mut self, chain_storage: ChainStorageMode) -> Self {
         self.chain_storage = chain_storage;
+        self
+    }
+
+    /// Send selected completed sweeps to an output callback.
+    pub fn with_sample_stream(mut self, stream: SampleStream<T, B>) -> Self {
+        self.sample_stream = Some(stream);
         self
     }
 
@@ -606,14 +688,16 @@ where
         }
         self.rng = rng;
         status.message.step_with_message(message);
-        status.chain_steps += 1;
-        let external = status
-            .walkers
-            .iter()
-            .map(|walker| transformed.to_external(walker))
-            .collect();
-        status.retain_walkers(external);
+        status.finish_sweep(config.transform.as_deref(), config.sample_stream.as_ref());
         Ok(())
+    }
+
+    fn check_termination(
+        &self,
+        status: &mut EnsembleStatus<T, B>,
+        _config: &Self::Config,
+    ) -> ControlFlow<()> {
+        status.check_sample_output()
     }
 
     fn summarize(
@@ -625,20 +709,7 @@ where
         _init: &Self::Init,
         config: &Self::Config,
     ) -> Result<Self::Summary, E> {
-        let walkers = status.chain.len();
-        let steps = status.chain.first().map_or(0, Vec::len);
-        let variables = status
-            .chain
-            .first()
-            .and_then(|walker| walker.first())
-            .map_or(0, Vector::len);
-        Ok(MCMCSummary {
-            parameter_names: config.parameter_names.clone(),
-            message: status.summary_message(),
-            chain: status.chain.clone(),
-            evals: status.evals,
-            dimension: (walkers, steps, variables),
-        })
+        Ok(status.summary(config.parameter_names.clone()))
     }
 
     fn reset(&mut self) {}
