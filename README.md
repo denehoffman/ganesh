@@ -226,7 +226,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ganesh = { path = "../ganesh", features = ["python"] }
-pyo3 = { version = "0.30.1", features = ["extension-module"] }
+pyo3 = { version = "0.30.1", features = ["experimental-inspect"] }
 ```
 
 When your extension re-exports the declarative submodule, it preserves PyO3's introspection
@@ -241,28 +241,21 @@ mod my_extension {
 }
 ```
 
-Python users can then construct fully validated settings without the downstream crate duplicating
-Ganesh's option surface:
+Python users can import the `ganesh` attribute from the extension and use it to construct the
+same validated settings as the Rust API.
 
 ```python
-from my_extension.ganesh import (
-    AIESConfig,
-    AIESMove,
-    ChainStorage,
-    MaxSteps,
-    MoreThuenteLineSearch,
-    ConjugateGradientConfig,
-)
+from my_extension import ganesh
 
-cg = ConjugateGradientConfig(
+cg = ganesh.ConjugateGradientConfig(
     update="hager_zhang",
-    line_search=MoreThuenteLineSearch(c1=1e-4, c2=0.8),
+    line_search=ganesh.MoreThuenteLineSearch(c1=1e-4, c2=0.8),
 )
-aies = AIESConfig(
-    moves=[AIESMove.stretch(scale=2.5, weight=0.8), AIESMove.walk(weight=0.2)],
-    chain_storage=ChainStorage.sampled(keep_every=10, max_samples=5000),
+aies = ganesh.AIESConfig(
+    moves=[ganesh.AIESMove.stretch(scale=2.5, weight=0.8), ganesh.AIESMove.walk(weight=0.2)],
+    chain_storage=ganesh.ChainStorage.sampled(keep_every=10, max_samples=5000),
 )
-limit = MaxSteps(20_000)
+limit = ganesh.MaxSteps(20_000)
 ```
 
 Each Rust wrapper exposes `to_rust` (or an `Into`/`TryInto` conversion) for downstream bindings.
@@ -271,6 +264,8 @@ Rust `Observer` or `Terminator`, and can also append Python callables with `(ste
 signatures. You can run the algorithm with `process_with_python_callbacks`, which propagates
 exceptions raised by Python callbacks. The helper layer uses ganesh's default `f64`/nalgebra
 backend, and downstream crates can expose additional numeric specializations and custom status data.
+The [downstream Python fixture](tests/downstream_python/README.md) contains a complete extension
+you can build and run.
 
 ## Parameter Transforms
 All [`Algorithm`](https://docs.rs/ganesh/latest/ganesh/traits/algorithm/trait.Algorithm.html)s in `ganesh` can be constructed to have access to a feature which allows algorithms which usually function in unbounded parameter spaces to only return results inside a bounding box. This is done via a parameter transformation, similar to that used by [`LMFIT`](https://lmfit.github.io/lmfit-py/) and [`MINUIT`](https://root.cern.ch/doc/master/classTMinuit.html). This transform is not directly useful with algorithms which already have bounded implementations, like [`L-BFGS-B`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/lbfgsb/struct.LBFGSB.html), but it can be combined with other transformations which may be useful to algorithms with bounds. While the user inputs parameters within the bounds, unbounded algorithms can (and in practice will) convert those values to a set of unbounded "internal" parameters. When functions are called, however, these internal parameters are converted back into bounded "external" parameters, via the following transformations:

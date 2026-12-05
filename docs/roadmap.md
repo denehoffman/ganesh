@@ -69,7 +69,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Use coordinate-wise gradient and Hessian pullbacks for bounds, scaling, and their compositions (§5.4, `f628a9e`).
 - [x] Stream completed AIES and ESS sweeps with optional warmup, stride, and bounded or disabled in-memory retention (§5.5, `5abb1c4`).
 - [x] Save versioned disk checkpoints and replay L-BFGS-B and Nelder–Mead across processes (§5.6, `6a60927`).
-- [x] Add a runnable `num-dual` recipe with fused point derivatives and a maryada interval evaluation of the same model (§6.1).
+- [x] Add a runnable `num-dual` recipe with fused point derivatives and a maryada interval evaluation of the same model (§6.1, `13f4412`).
+- [x] Build and install a downstream Python wheel in CI to verify config validation, callback exceptions, stop reports, and generated stubs (§6.2).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -180,7 +181,7 @@ A local AIES run of 32,000 sweeps with 12 walkers in four dimensions took 20.49 
 | Rank | Feature | Value | Difficulty | First useful version |
 | ---: | --- | ---: | ---: | --- |
 | 1 | **`num-dual` autodiff recipe** | 4 | 2 | Write one generic model and supply derivatives through existing fused hooks. Include an analytic/finite-difference check and a note on the supported nalgebra versions. Demonstrate point autodiff and maryada interval autodiff as two evaluation modes for the same mathematical model where its operations support both. [Runnable example](../examples/autodiff.rs) · [num-dual](https://crates.io/crates/num-dual/0.16.0) |
-| 2 | **Downstream Python compatibility fixture** | 4 | 2 | Build a tiny real PyO3 extension in CI. Verify config validation, user exception identity, typed stop reports, and `maturin` stub generation. Point downstream users to an example they can copy. [Existing Python tests](../tests/python_helpers.rs) · [PyO3](https://pyo3.rs/) |
+| 2 | **Downstream Python compatibility fixture** | 4 | 2 | Build a tiny real PyO3 extension in CI. Verify config validation, user exception identity, typed stop reports, and `maturin` stub generation. Point downstream users to an example they can copy. [Runnable fixture](../tests/downstream_python/README.md) · [PyO3](https://pyo3.rs/) |
 | 3 | **Structured `tracing` observer** | 4 | 2 | Emit borrowed status, run/phase identifiers, and termination events. Keep tracing optional and benchmark with no subscriber and sample-only logging. [tracing](https://docs.rs/tracing/latest/tracing/) |
 | 4 | **`faer` backend experiment** | 3 | 3 | Benchmark medium and large dense factorization, QR, and symmetric eigen workloads against nalgebra and ndarray. Compare whole solves as well as factorization and memory. Add a maintained backend if gains justify the additional provider. [faer](https://docs.rs/faer/latest/faer/) |
 | 5 | **Seed and ecosystem RNG interoperability** | 3 | 3 | Clarify reproducibility across versions and threads. Offer optional adapters for caller-supplied `rand_core` generators where practical. Keep current seeded fast paths and define checkpoint implications before changing defaults. [Rand migration and traits](https://rust-random.github.io/book/update-0.10.html) |
