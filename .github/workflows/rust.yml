@@ -32,3 +32,32 @@ jobs:
         env:
           RUSTFLAGS: "-l dylib=openblas"
           OPENBLAS_NUM_THREADS: "1"
+  downstream-python:
+    name: Downstream Python wheel
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python:
+          - "3.9"
+          - "3.15"
+      fail-fast: false
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Maturin
+        run: python -m pip install maturin==1.16.0
+      - name: Build wheel and generate stubs
+        run: "maturin build --locked --generate-stubs --compatibility linux --interpreter python --out \"$RUNNER_TEMP/ganesh-python-wheels\""
+        working-directory: tests/downstream_python
+      - name: Check installed wheel
+        run: |-
+          python -m pip install "$RUNNER_TEMP"/ganesh-python-wheels/*.whl
+          python -I tests/downstream_python/test_fixture.py -v

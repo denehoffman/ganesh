@@ -1,8 +1,10 @@
 from yamloom import (
     Events,
     Job,
+    Matrix,
     PullRequestEvent,
     PushEvent,
+    Strategy,
     Workflow,
     WorkflowDispatchEvent,
     action,
@@ -89,6 +91,33 @@ rust_workflow = Workflow(
                     'cargo test --locked --all-features',
                     name='Test all features',
                     env={'RUSTFLAGS': '-l dylib=openblas', 'OPENBLAS_NUM_THREADS': '1'},
+                ),
+            ],
+        ),
+        'downstream-python': Job(
+            name='Downstream Python wheel',
+            runs_on='ubuntu-latest',
+            strategy=Strategy(matrix=Matrix(python=['3.9', '3.15']), fast_fail=False),
+            steps=[
+                Checkout(),
+                SetupRust(),
+                action(
+                    'Set up Python',
+                    'actions/setup-python',
+                    ref='v7',
+                    with_opts={'python-version': str(context.matrix.python)},
+                ),
+                script('python -m pip install maturin==1.16.0', name='Install Maturin'),
+                script(
+                    'maturin build --locked --generate-stubs --compatibility linux '
+                    '--interpreter python --out "$RUNNER_TEMP/ganesh-python-wheels"',
+                    name='Build wheel and generate stubs',
+                    working_directory='tests/downstream_python',
+                ),
+                script(
+                    'python -m pip install "$RUNNER_TEMP"/ganesh-python-wheels/*.whl',
+                    'python -I tests/downstream_python/test_fixture.py -v',
+                    name='Check installed wheel',
                 ),
             ],
         ),

@@ -792,7 +792,7 @@ impl PyESSMove {
     }
     #[staticmethod]
     #[pyo3(signature = (*, scale=1.0, rescale_covariance=0.001, components=5, weight=1.0))]
-    fn global(
+    fn global_move(
         scale: f64,
         rescale_covariance: f64,
         components: usize,
@@ -1107,7 +1107,7 @@ mod tests {
 
         let moves = vec![
             PyESSMove::differential(0.5).unwrap(),
-            PyESSMove::global(1.0, 0.001, 5, 0.5).unwrap(),
+            PyESSMove::global_move(1.0, 0.001, 5, 0.5).unwrap(),
         ];
         PyESSConfig::new(1.0, 1000, 0, 1.0, Some(moves), None, None, None)
             .unwrap()
@@ -1119,7 +1119,7 @@ mod tests {
     fn invalid_component_settings_fail_eagerly() {
         assert!(PyAIESMove::stretch(1.0, 1.0).is_err());
         assert!(PyAIESMove::walk(f64::NAN).is_err());
-        assert!(PyESSMove::global(1.0, 0.001, 1, 1.0).is_err());
+        assert!(PyESSMove::global_move(1.0, 0.001, 1, 1.0).is_err());
         assert!(PyESSMove::gaussian(-1.0).is_err());
         assert!(PyChainStorage::rolling(0).is_err());
         assert!(PyChainStorage::sampled(0, Some(1)).is_err());
