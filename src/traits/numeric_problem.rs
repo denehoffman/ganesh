@@ -166,6 +166,47 @@ pub trait ScalarLogDensity<
     }
 }
 
+/// A log density and its gradient, evaluated together in sampling coordinates.
+///
+/// If you use a change of variables, add the log absolute Jacobian determinant
+/// to the log density and differentiate the sum in sampling coordinates.
+/// Outside the target's support, return negative infinity for the log density.
+/// The gradient can be empty there.
+pub trait DifferentiableLogDensity<
+    T: RealScalar = f64,
+    B: LinearAlgebra<T> = NalgebraProvider,
+    U = (),
+    E = Infallible,
+>
+{
+    /// Evaluate the log density and its gradient at `x`.
+    ///
+    /// # Errors
+    /// Returns an error when evaluation fails.
+    fn log_density_with_gradient(&self, x: &Vector<T, B>, args: &U)
+        -> Result<(T, Vector<T, B>), E>;
+
+    /// The evaluation limit that caused this error, if the budget ran out.
+    fn exhausted_log_density_limit(&self, _error: &E) -> Option<usize> {
+        None
+    }
+}
+
+impl<F, T, B, U, E> DifferentiableLogDensity<T, B, U, E> for F
+where
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+    F: Fn(&Vector<T, B>, &U) -> Result<(T, Vector<T, B>), E>,
+{
+    fn log_density_with_gradient(
+        &self,
+        x: &Vector<T, B>,
+        args: &U,
+    ) -> Result<(T, Vector<T, B>), E> {
+        self(x, args)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

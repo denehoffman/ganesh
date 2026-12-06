@@ -167,9 +167,7 @@ where
     where
         P: LogDensity<T, B, U, E>,
     {
-        self.reset();
-        self.chain_storage = storage;
-        self.sampling_plan = plan;
+        self.reset_sampling(storage, plan);
         let mut prepared = Vec::with_capacity(walkers.len());
         for (index, point) in walkers.iter().enumerate() {
             match InitialWalker::prepare(point, transform) {
@@ -198,26 +196,45 @@ where
             }
             log_density.push(density);
         }
-        let retain_initial = plan.is_none() && storage.retains(0);
-        (self.walkers, self.chain) = prepared
+        self.set_initial_walkers(
+            prepared
+                .into_iter()
+                .map(|walker| (walker.internal, walker.external)),
+            log_density,
+        );
+        Ok(())
+    }
+
+    pub(super) fn reset_sampling(&mut self, storage: ChainStorageMode, plan: Option<SamplingPlan>) {
+        self.reset();
+        self.chain_storage = storage;
+        self.sampling_plan = plan;
+    }
+
+    pub(super) fn set_initial_walkers(
+        &mut self,
+        walkers: impl IntoIterator<Item = (Vector<T, B>, Vector<T, B>)>,
+        log_density: Vec<T>,
+    ) {
+        let retain_initial = self.sampling_plan.is_none() && self.chain_storage.retains(0);
+        (self.walkers, self.chain) = walkers
             .into_iter()
-            .map(|walker| {
+            .map(|(internal, external)| {
                 let chain = if retain_initial {
-                    VecDeque::from([walker.external])
+                    VecDeque::from([external])
                 } else {
                     VecDeque::new()
                 };
-                (walker.internal, chain)
+                (internal, chain)
             })
             .unzip();
         self.log_density = log_density;
         self.proposals
-            .resize(walkers.len(), ProposalCounts::default());
+            .resize(self.walkers.len(), ProposalCounts::default());
         if retain_initial {
             self.retained_steps.push_back(0);
         }
         self.message.initialize();
-        Ok(())
     }
 
     pub(super) fn finish_sweep(
@@ -743,13 +760,7 @@ where
                 };
                 let log_acceptance =
                     jacobian + proposal_log_density - status.log_density[walker_index];
-                let log_uniform = {
-                    let mut uniform = T::random_unit(&mut rng);
-                    while uniform <= T::zero() {
-                        uniform = T::random_unit(&mut rng);
-                    }
-                    uniform.ln()
-                };
+                let log_uniform = super::positive_uniform::<T>(&mut rng).ln();
                 if log_uniform < log_acceptance {
                     let walker = std::mem::replace(&mut status.walkers[walker_index], proposal);
                     let density = status.log_density[walker_index];

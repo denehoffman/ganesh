@@ -675,14 +675,6 @@ where
     pub fn from_rng(rng: &mut (impl rand_core::Rng + ?Sized)) -> Self {
         Self::new(Some(rng.next_u64()))
     }
-
-    fn positive_uniform(rng: &mut Rng) -> T {
-        let mut value = T::random_unit(rng);
-        while value <= T::zero() {
-            value = T::random_unit(rng);
-        }
-        value
-    }
 }
 
 impl<T, B> Default for ESS<T, B>
@@ -846,7 +838,8 @@ where
                         }
                     }
                 };
-                let slice_level = log_density[walker_index] + Self::positive_uniform(&mut rng).ln();
+                let slice_level =
+                    log_density[walker_index] + super::positive_uniform::<T>(&mut rng).ln();
                 let offset = T::random_unit(&mut rng);
                 let mut left = -offset * config.bracket_width;
                 let mut right = left + config.bracket_width;

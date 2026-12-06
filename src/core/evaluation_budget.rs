@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::{
     core::{LinearAlgebra, Matrix, RealScalar, Vector},
     error::{GaneshError, GaneshResult},
-    traits::{CostFunction, Gradient, GradientHessian, LogDensity, ValueGradientHessian},
+    traits::{
+        CostFunction, DifferentiableLogDensity, Gradient, GradientHessian, LogDensity,
+        ValueGradientHessian,
+    },
 };
 
 /// A hard cap on calls to a user evaluation function.
@@ -87,7 +90,7 @@ impl EvaluationBudget {
         }
     }
 
-    /// Wrap an objective and forward its value, derivative, and fused evaluations.
+    /// Wrap an objective or differentiable log density and forward its fused evaluations.
     ///
     /// Each method dispatched to the wrapped objective costs one call. This includes fused
     /// methods that return several quantities. Any work inside those methods, including default
@@ -217,5 +220,26 @@ where
     ) -> GaneshResult<ValueGradientHessian<T, B>, E> {
         self.0
             .invoke(|problem| problem.evaluate_with_gradient_and_hessian(x, args))
+    }
+}
+
+impl<P, T, B, U, E> DifferentiableLogDensity<T, B, U, GaneshError<E>>
+    for BudgetedGradientObjective<'_, P>
+where
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+    P: DifferentiableLogDensity<T, B, U, E>,
+{
+    fn log_density_with_gradient(
+        &self,
+        x: &Vector<T, B>,
+        args: &U,
+    ) -> GaneshResult<(T, Vector<T, B>), E> {
+        self.0
+            .invoke(|problem| problem.log_density_with_gradient(x, args))
+    }
+
+    fn exhausted_log_density_limit(&self, error: &GaneshError<E>) -> Option<usize> {
+        error.exhausted_evaluation_limit(|error| self.0.problem.exhausted_log_density_limit(error))
     }
 }

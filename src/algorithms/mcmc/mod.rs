@@ -1,6 +1,6 @@
-//! Generic ensemble Markov-chain Monte Carlo algorithms.
+//! Generic Markov-chain Monte Carlo algorithms.
 //!
-//! [AIES] and [ESS] default to 4,000 ensemble sweeps, though you can give
+//! [AIES], [ESS], and [`HMC`] default to 4,000 transitions, though you can give
 //! [`Algorithm::process`] a different limit with a callback set such as
 //! `Callbacks::empty().with_terminator(MaxSteps(20_000))`. ESS has its own
 //! [limit on attempts to shrink a slice](ESSConfig::with_max_shrink_steps), and
@@ -24,6 +24,10 @@
 //! with [`crate::traits::StopReason::EvaluationLimit`]. Calls made during the interrupted sweep
 //! still count. If the budget runs out while evaluating the starting ensemble, the run returns
 //! an error.
+//!
+//! [`HMC`] runs a single fixed-time Hamiltonian chain with a fused log density
+//! and gradient in sampling coordinates. It shares the sampling plan and
+//! retention controls with the ensemble solvers.
 
 use crate::core::{LinearAlgebra, RandomScalar, Vector};
 use crate::error::{GaneshError, GaneshResult};
@@ -124,6 +128,10 @@ pub use aies::{AIESConfig, AIESInit, AIESMove, EnsembleStatus, AIES};
 pub mod ess;
 pub use ess::{ESSConfig, ESSInit, ESSMove, ESS};
 
+/// Fixed-time Hamiltonian Monte Carlo.
+pub mod hmc;
+pub use hmc::{HMCConfig, HMC};
+
 pub use crate::core::mcmc_diagnostics::integrated_autocorrelation_times;
 
 pub(crate) fn validate_move_weight<T: RandomScalar>(weight: T) -> GaneshResult<()> {
@@ -217,6 +225,14 @@ fn centered_walkers<T: RandomScalar, B: LinearAlgebra<T>>(
         .iter()
         .map(|&index| walkers[index].sub(&mean))
         .collect()
+}
+
+fn positive_uniform<T: RandomScalar>(rng: &mut Rng) -> T {
+    let mut value = T::random_unit(rng);
+    while value <= T::zero() {
+        value = T::random_unit(rng);
+    }
+    value
 }
 
 /// Periodically checks ensemble integrated autocorrelation times and optionally terminates.

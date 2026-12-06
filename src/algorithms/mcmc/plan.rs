@@ -9,7 +9,7 @@ use std::{num::NonZeroUsize, ops::ControlFlow};
 
 use super::EnsembleStatus;
 
-/// Warmup, post-warmup sweeps, and output stride for an ensemble sampler.
+/// Warmup, post-warmup sweeps, and output stride for a sampler.
 ///
 /// Warmup advances the ensemble. The first output draw is sweep `warmup + 1`,
 /// then every `stride` sweeps. The requested draw count is the number of
@@ -109,10 +109,11 @@ pub(super) const fn selects_sweep(step: usize, warmup: usize, stride: NonZeroUsi
 
 /// Proposal counts for one walker across completed sweeps.
 ///
-/// AIES attempts one proposal per sweep. ESS counts shrink-stage candidates and
-/// accepts one per completed sweep. Bracket expansion contributes to density
-/// evaluations. Attempts from rolled-back sweeps are reported through evaluation
-/// counts, while proposal totals describe the completed transition history.
+/// AIES attempts one proposal per sweep and HMC one per trajectory. ESS counts
+/// shrink-stage candidates and accepts one per completed sweep. Bracket
+/// expansion contributes to density evaluations. Attempts from rolled-back
+/// sweeps are reported through evaluation counts, while proposal totals
+/// describe the completed transition history.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ProposalCounts {
     /// Number of proposed transitions or shrink candidates.
