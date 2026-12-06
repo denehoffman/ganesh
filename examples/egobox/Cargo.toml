@@ -1,0 +1,10 @@
+[package]
+name = "ganesh-egobox-example"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+egobox-ego = { version = "0.44.0", default-features = false }
+ganesh = { path = "../.." }
+ndarray = "0.16.1"
