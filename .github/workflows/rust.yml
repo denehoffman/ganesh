@@ -21,6 +21,8 @@ jobs:
         run: cargo clippy
       - name: Test
         run: cargo test
+      - name: Test (faer)
+        run: cargo test --locked --features backend-faer
       - name: Test (python)
         run: cargo test --features python
       - name: Install OpenBLAS

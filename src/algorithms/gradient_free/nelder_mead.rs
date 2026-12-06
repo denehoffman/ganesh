@@ -1,6 +1,7 @@
 //! Scalar- and linear-algebra-generic Nelder-Mead optimization.
 
 use crate::algorithms::{gradient_free::GradientFreeStatus, stop_on_evaluation_limit};
+use crate::core::checkpoints::checkpoint_type_name;
 use crate::core::{
     Callbacks, DiskCheckpoint, EvalCounts, LinearAlgebra, MinimizationSummary, NalgebraProvider,
     RealScalar, Vector,
@@ -14,7 +15,7 @@ use crate::traits::{
     Terminator, Transform, TransformedProblem,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{any::type_name, marker::PhantomData, ops::ControlFlow};
+use std::{marker::PhantomData, ops::ControlFlow};
 
 #[derive(Clone, Debug)]
 struct Vertex<T, B>
@@ -355,7 +356,7 @@ where
 
     fn configuration(config: &NelderMeadConfig<T, B>) -> impl Serialize {
         (
-            type_name::<(T, B)>(),
+            checkpoint_type_name::<(T, B)>(),
             config.reflection,
             config.expansion,
             config.contraction,

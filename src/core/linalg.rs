@@ -1,20 +1,24 @@
-//! Linear algebra provider wrappers and implementations.
+//! Shared dense linear algebra types and provider traits.
 
 use crate::core::RealScalar;
-use nalgebra::{DMatrix, DVector, LU};
-#[cfg(feature = "backend-ndarray")]
-use ndarray::{Array1, Array2};
-#[cfg(feature = "backend-ndarray")]
-use ndarray_linalg::{
-    Determinant as NdDeterminant, Eigh, Factorize, Inverse, LUFactorized, Lapack, Solve, UPLO,
-};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::sync::Arc;
 
+#[cfg(feature = "backend-faer")]
+mod faer_backend;
+mod nalgebra_backend;
+#[cfg(feature = "backend-ndarray")]
+mod ndarray_backend;
 mod qr;
+
+#[cfg(feature = "backend-faer")]
+pub use faer_backend::{FaerMatrixStorage, FaerProvider, FaerVectorStorage};
+pub use nalgebra_backend::NalgebraProvider;
+#[cfg(feature = "backend-ndarray")]
+pub use ndarray_backend::NdArrayProvider;
 pub use qr::QrLeastSquares;
 
 /// Linear algebra provider and operation surface for dense vector and matrix storage.
@@ -857,471 +861,6 @@ impl<T: RealScalar, B: LinearAlgebra<T>> Mul<&Matrix<T, B>> for &Matrix<T, B> {
     }
 }
 
-/// Nalgebra dynamic vector/matrix provider.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NalgebraProvider;
-
-impl<T: RealScalar + nalgebra::RealField> LinearAlgebra<T> for NalgebraProvider {
-    type VectorStorage = DVector<T>;
-    type MatrixStorage = DMatrix<T>;
-
-    #[inline]
-    fn vector_zeros(len: usize) -> Self::VectorStorage {
-        DVector::from_element(len, <T as RealScalar>::zero())
-    }
-
-    #[inline]
-    fn vector_from_vec(values: Vec<T>) -> Self::VectorStorage {
-        DVector::from_vec(values)
-    }
-
-    #[inline]
-    fn vector_len(value: &Self::VectorStorage) -> usize {
-        value.len()
-    }
-
-    #[inline]
-    fn vector_get(value: &Self::VectorStorage, index: usize) -> T {
-        value[index]
-    }
-
-    #[inline]
-    fn vector_set(value: &mut Self::VectorStorage, index: usize, entry: T) {
-        value[index] = entry;
-    }
-
-    #[inline]
-    fn vector_to_vec(value: &Self::VectorStorage) -> Vec<T> {
-        value.iter().copied().collect()
-    }
-
-    #[inline]
-    fn vector_as_slice(value: &Self::VectorStorage) -> Option<&[T]> {
-        Some(value.as_slice())
-    }
-
-    #[inline]
-    fn vec_add(lhs: &Self::VectorStorage, rhs: &Self::VectorStorage) -> Self::VectorStorage {
-        lhs + rhs
-    }
-
-    #[inline]
-    fn vec_sub(lhs: &Self::VectorStorage, rhs: &Self::VectorStorage) -> Self::VectorStorage {
-        lhs - rhs
-    }
-
-    #[inline]
-    fn vec_neg(value: &Self::VectorStorage) -> Self::VectorStorage {
-        -value
-    }
-
-    #[inline]
-    fn vec_scale(value: &Self::VectorStorage, alpha: T) -> Self::VectorStorage {
-        value * alpha
-    }
-
-    #[inline]
-    fn vec_add_scaled(
-        lhs: &Self::VectorStorage,
-        rhs: &Self::VectorStorage,
-        alpha: T,
-    ) -> Self::VectorStorage {
-        let mut result = lhs.clone();
-        result.axpy(alpha, rhs, <T as RealScalar>::one());
-        result
-    }
-
-    #[inline]
-    fn vec_add_scaled_mut(lhs: &mut Self::VectorStorage, rhs: &Self::VectorStorage, alpha: T) {
-        lhs.axpy(alpha, rhs, <T as RealScalar>::one());
-    }
-
-    #[inline]
-    fn vec_scale_mut(value: &mut Self::VectorStorage, alpha: T) {
-        value.scale_mut(alpha);
-    }
-
-    #[inline]
-    fn vec_dot(lhs: &Self::VectorStorage, rhs: &Self::VectorStorage) -> T {
-        lhs.dot(rhs)
-    }
-
-    #[inline]
-    fn vec_norm(value: &Self::VectorStorage) -> T {
-        value.norm()
-    }
-
-    #[inline]
-    fn vec_all_finite(value: &Self::VectorStorage) -> bool {
-        value.iter().all(|entry| entry.is_finite())
-    }
-
-    fn matrix_zeros(rows: usize, cols: usize) -> Self::MatrixStorage {
-        DMatrix::from_element(rows, cols, <T as RealScalar>::zero())
-    }
-
-    fn matrix_identity(n: usize) -> Self::MatrixStorage {
-        DMatrix::identity(n, n)
-    }
-
-    fn matrix_from_vec(rows: usize, cols: usize, values: Vec<T>) -> Self::MatrixStorage {
-        DMatrix::from_row_slice(rows, cols, &values)
-    }
-
-    fn matrix_rows(value: &Self::MatrixStorage) -> usize {
-        value.nrows()
-    }
-
-    fn matrix_cols(value: &Self::MatrixStorage) -> usize {
-        value.ncols()
-    }
-
-    fn matrix_get(value: &Self::MatrixStorage, row: usize, col: usize) -> T {
-        value[(row, col)]
-    }
-
-    fn matrix_set(value: &mut Self::MatrixStorage, row: usize, col: usize, entry: T) {
-        value[(row, col)] = entry;
-    }
-
-    fn mat_add(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage {
-        lhs + rhs
-    }
-
-    fn mat_sub(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage {
-        lhs - rhs
-    }
-
-    fn mat_scale(value: &Self::MatrixStorage, alpha: T) -> Self::MatrixStorage {
-        value * alpha
-    }
-
-    fn mat_transpose(value: &Self::MatrixStorage) -> Self::MatrixStorage {
-        value.transpose()
-    }
-
-    fn mat_mul(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage {
-        lhs * rhs
-    }
-
-    fn mat_vec(matrix: &Self::MatrixStorage, vector: &Self::VectorStorage) -> Self::VectorStorage {
-        matrix * vector
-    }
-
-    fn mat_transpose_vec(
-        matrix: &Self::MatrixStorage,
-        vector: &Self::VectorStorage,
-    ) -> Self::VectorStorage {
-        matrix.tr_mul(vector)
-    }
-}
-
-impl<T: RealScalar + nalgebra::RealField> LinearSolve<T> for NalgebraProvider {
-    fn lu_factorize(matrix: &Self::MatrixStorage) -> Arc<dyn LuSolver<T, Self>> {
-        Arc::new(LU::new(matrix.clone()))
-    }
-
-    fn lu_solve(
-        matrix: &Self::MatrixStorage,
-        rhs: &Self::VectorStorage,
-    ) -> Option<Self::VectorStorage> {
-        LU::new(matrix.clone()).solve(rhs)
-    }
-
-    fn lu_solve_matrix(
-        matrix: &Self::MatrixStorage,
-        rhs: &Self::MatrixStorage,
-    ) -> Option<Self::MatrixStorage> {
-        LU::new(matrix.clone()).solve(rhs)
-    }
-
-    fn lu_inverse(matrix: &Self::MatrixStorage) -> Option<Self::MatrixStorage> {
-        LU::new(matrix.clone()).try_inverse()
-    }
-}
-
-impl<T: RealScalar + nalgebra::RealField> LuSolver<T, NalgebraProvider>
-    for LU<T, nalgebra::Dyn, nalgebra::Dyn>
-{
-    fn solve(&self, rhs: &DVector<T>) -> Option<DVector<T>> {
-        self.solve(rhs)
-    }
-
-    fn solve_matrix(&self, rhs: &DMatrix<T>) -> Option<DMatrix<T>> {
-        self.solve(rhs)
-    }
-}
-
-impl<T: RealScalar + nalgebra::RealField> PseudoInverse<T> for NalgebraProvider {
-    fn pseudo_inverse(matrix: &Self::MatrixStorage, epsilon: T) -> Option<Self::MatrixStorage> {
-        matrix.clone().pseudo_inverse(epsilon).ok()
-    }
-}
-
-impl<T: RealScalar + nalgebra::RealField> Determinant<T> for NalgebraProvider {
-    fn determinant(matrix: &Self::MatrixStorage) -> Option<T> {
-        matrix.is_square().then(|| matrix.clone().determinant())
-    }
-}
-
-impl<T: RealScalar + nalgebra::RealField> SymmetricEigen<T> for NalgebraProvider {
-    fn symmetric_eigen(
-        matrix: &Self::MatrixStorage,
-    ) -> Option<(Self::VectorStorage, Self::MatrixStorage)> {
-        if !matrix.is_square() {
-            return None;
-        }
-        let decomposition = nalgebra::linalg::SymmetricEigen::new(matrix.clone());
-        Some((decomposition.eigenvalues, decomposition.eigenvectors))
-    }
-}
-
-/// Ndarray `Array1`/`Array2` provider.
-#[cfg(feature = "backend-ndarray")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NdArrayProvider;
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> LinearAlgebra<T> for NdArrayProvider
-where
-    T: RealScalar + Lapack<Real = T> + ndarray::ScalarOperand,
-{
-    type VectorStorage = Array1<T>;
-    type MatrixStorage = Array2<T>;
-
-    fn vector_zeros(len: usize) -> Self::VectorStorage {
-        Array1::zeros(len)
-    }
-
-    fn vector_from_vec(values: Vec<T>) -> Self::VectorStorage {
-        Array1::from_vec(values)
-    }
-
-    fn vector_len(value: &Self::VectorStorage) -> usize {
-        value.len()
-    }
-
-    fn vector_get(value: &Self::VectorStorage, index: usize) -> T {
-        value[index]
-    }
-
-    fn vector_set(value: &mut Self::VectorStorage, index: usize, entry: T) {
-        value[index] = entry;
-    }
-
-    fn vector_to_vec(value: &Self::VectorStorage) -> Vec<T> {
-        value.iter().copied().collect()
-    }
-
-    #[inline]
-    fn vector_as_slice(value: &Self::VectorStorage) -> Option<&[T]> {
-        value.as_slice()
-    }
-
-    fn vec_add(lhs: &Self::VectorStorage, rhs: &Self::VectorStorage) -> Self::VectorStorage {
-        lhs + rhs
-    }
-
-    fn vec_sub(lhs: &Self::VectorStorage, rhs: &Self::VectorStorage) -> Self::VectorStorage {
-        lhs - rhs
-    }
-
-    fn vec_neg(value: &Self::VectorStorage) -> Self::VectorStorage {
-        value.mapv(|entry| -entry)
-    }
-
-    fn vec_scale(value: &Self::VectorStorage, alpha: T) -> Self::VectorStorage {
-        value.mapv(|entry| entry * alpha)
-    }
-
-    fn vec_add_scaled_mut(lhs: &mut Self::VectorStorage, rhs: &Self::VectorStorage, alpha: T) {
-        ndarray::Zip::from(lhs)
-            .and(rhs)
-            .for_each(|entry, &other| *entry += other * alpha);
-    }
-
-    fn vec_scale_mut(value: &mut Self::VectorStorage, alpha: T) {
-        value.mapv_inplace(|entry| entry * alpha);
-    }
-
-    fn vec_dot(lhs: &Self::VectorStorage, rhs: &Self::VectorStorage) -> T {
-        lhs.dot(rhs)
-    }
-
-    fn vec_norm(value: &Self::VectorStorage) -> T {
-        RealScalar::sqrt(value.dot(value))
-    }
-
-    fn vec_all_finite(value: &Self::VectorStorage) -> bool {
-        value.iter().all(|entry| entry.is_finite())
-    }
-
-    fn matrix_zeros(rows: usize, cols: usize) -> Self::MatrixStorage {
-        Array2::zeros((rows, cols))
-    }
-
-    fn matrix_identity(n: usize) -> Self::MatrixStorage {
-        Array2::eye(n)
-    }
-
-    fn matrix_from_vec(rows: usize, cols: usize, values: Vec<T>) -> Self::MatrixStorage {
-        assert_eq!(
-            values.len(),
-            rows.saturating_mul(cols),
-            "matrix dimensions must match the number of row-major values"
-        );
-        let mut matrix = Array2::zeros((rows, cols));
-        for (entry, value) in matrix.iter_mut().zip(values) {
-            *entry = value;
-        }
-        matrix
-    }
-
-    fn matrix_rows(value: &Self::MatrixStorage) -> usize {
-        value.nrows()
-    }
-
-    fn matrix_cols(value: &Self::MatrixStorage) -> usize {
-        value.ncols()
-    }
-
-    fn matrix_get(value: &Self::MatrixStorage, row: usize, col: usize) -> T {
-        value[(row, col)]
-    }
-
-    fn matrix_set(value: &mut Self::MatrixStorage, row: usize, col: usize, entry: T) {
-        value[(row, col)] = entry;
-    }
-
-    fn mat_add(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage {
-        lhs + rhs
-    }
-
-    fn mat_sub(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage {
-        lhs - rhs
-    }
-
-    fn mat_scale(value: &Self::MatrixStorage, alpha: T) -> Self::MatrixStorage {
-        value.mapv(|entry| entry * alpha)
-    }
-
-    fn mat_transpose(value: &Self::MatrixStorage) -> Self::MatrixStorage {
-        value.t().to_owned()
-    }
-
-    fn mat_mul(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage {
-        lhs.dot(rhs)
-    }
-
-    fn mat_vec(matrix: &Self::MatrixStorage, vector: &Self::VectorStorage) -> Self::VectorStorage {
-        matrix.dot(vector)
-    }
-
-    fn mat_transpose_vec(
-        matrix: &Self::MatrixStorage,
-        vector: &Self::VectorStorage,
-    ) -> Self::VectorStorage {
-        matrix.t().dot(vector)
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> LinearSolve<T> for NdArrayProvider
-where
-    T: RealScalar + Lapack<Real = T> + ndarray::ScalarOperand,
-{
-    fn lu_factorize(matrix: &Self::MatrixStorage) -> Arc<dyn LuSolver<T, Self>> {
-        Arc::new(NdArrayLuSolver(matrix.factorize().ok()))
-    }
-
-    fn lu_solve(
-        matrix: &Self::MatrixStorage,
-        rhs: &Self::VectorStorage,
-    ) -> Option<Self::VectorStorage> {
-        matrix.solve(rhs).ok()
-    }
-
-    fn lu_solve_matrix(
-        matrix: &Self::MatrixStorage,
-        rhs: &Self::MatrixStorage,
-    ) -> Option<Self::MatrixStorage> {
-        let mut solved = Self::matrix_zeros(matrix.ncols(), rhs.ncols());
-        for col in 0..rhs.ncols() {
-            let rhs_col = rhs.column(col).to_owned();
-            let x_col = matrix.solve(&rhs_col).ok()?;
-            solved.column_mut(col).assign(&x_col);
-        }
-        Some(solved)
-    }
-
-    fn lu_inverse(matrix: &Self::MatrixStorage) -> Option<Self::MatrixStorage> {
-        matrix.inv().ok()
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-struct NdArrayLuSolver<T: RealScalar>(Option<LUFactorized<ndarray::OwnedRepr<T>>>);
-
-#[cfg(feature = "backend-ndarray")]
-impl<T: RealScalar> Debug for NdArrayLuSolver<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NdArrayLuSolver")
-            .field("factorized", &self.0.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> LuSolver<T, NdArrayProvider> for NdArrayLuSolver<T>
-where
-    T: RealScalar + Lapack<Real = T> + ndarray::ScalarOperand,
-{
-    fn solve(&self, rhs: &Array1<T>) -> Option<Array1<T>> {
-        self.0.as_ref()?.solve(rhs).ok()
-    }
-
-    fn solve_matrix(&self, rhs: &Array2<T>) -> Option<Array2<T>> {
-        let factorization = self.0.as_ref()?;
-        let mut solved = NdArrayProvider::matrix_zeros(rhs.nrows(), rhs.ncols());
-        for (mut output, input) in solved.columns_mut().into_iter().zip(rhs.columns()) {
-            output.assign(&factorization.solve(&input.to_owned()).ok()?);
-        }
-        Some(solved)
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> PseudoInverse<T> for NdArrayProvider
-where
-    T: RealScalar + Lapack<Real = T> + ndarray::ScalarOperand,
-{
-    fn pseudo_inverse(_matrix: &Self::MatrixStorage, _epsilon: T) -> Option<Self::MatrixStorage> {
-        None
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> Determinant<T> for NdArrayProvider
-where
-    T: RealScalar + Lapack<Real = T> + ndarray::ScalarOperand,
-{
-    fn determinant(matrix: &Self::MatrixStorage) -> Option<T> {
-        matrix.det().ok()
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> SymmetricEigen<T> for NdArrayProvider
-where
-    T: RealScalar + Lapack<Real = T> + ndarray::ScalarOperand,
-{
-    fn symmetric_eigen(
-        matrix: &Self::MatrixStorage,
-    ) -> Option<(Self::VectorStorage, Self::MatrixStorage)> {
-        matrix.clone().eigh(UPLO::Lower).ok()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1383,15 +922,6 @@ mod tests {
             panic!("matrix should have determinant");
         };
         assert_relative_eq!(determinant, 4.0);
-    }
-
-    fn nalgebra_pseudo_inverse_contract() {
-        let singular = Matrix::<f64, NalgebraProvider>::from_vec(2, 2, vec![1.0, 2.0, 2.0, 4.0]);
-        let Some(pseudo_inverse) = singular.pseudo_inverse(f64::EPSILON.cbrt()) else {
-            panic!("pseudoinverse");
-        };
-        assert_eq!(pseudo_inverse.rows(), 2);
-        assert_eq!(pseudo_inverse.cols(), 2);
     }
 
     fn scratch_operations_contract<T: RealScalar, B: LinearAlgebra<T>>(tolerance: T) {
@@ -1456,7 +986,6 @@ mod tests {
     fn nalgebra_provider_satisfies_contracts() {
         vector_contract::<NalgebraProvider>();
         matrix_contract::<NalgebraProvider>();
-        nalgebra_pseudo_inverse_contract();
     }
 
     fn prepared_solver_contract<T, B>(tolerance: T)
@@ -1546,5 +1075,16 @@ mod tests {
     fn ndarray_prepared_solver_reuses_owned_factors() {
         prepared_solver_contract::<f64, NdArrayProvider>(1e-12);
         prepared_solver_contract::<f32, NdArrayProvider>(1e-5);
+    }
+
+    #[cfg(feature = "backend-faer")]
+    #[test]
+    fn faer_provider_satisfies_storage_and_solver_contracts() {
+        vector_contract::<FaerProvider>();
+        matrix_contract::<FaerProvider>();
+        scratch_operations_contract::<f64, FaerProvider>(1e-12);
+        scratch_operations_contract::<f32, FaerProvider>(1e-5);
+        prepared_solver_contract::<f64, FaerProvider>(1e-12);
+        prepared_solver_contract::<f32, FaerProvider>(1e-5);
     }
 }

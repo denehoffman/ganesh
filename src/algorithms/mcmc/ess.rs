@@ -1054,9 +1054,8 @@ mod tests {
         assert_eq!(result.evals.f(), 9);
     }
 
-    #[test]
-    fn ess_retains_provider_native_f32_chain() {
-        let init: Vec<Vector<f32>> = (0..8)
+    fn check_provider_native_f32_chain<B: LinearAlgebra<f32>>() {
+        let init: Vec<Vector<f32, B>> = (0..8)
             .map(|index| {
                 Vector::from_vec(vec![
                     0.25_f32.mul_add(index as f32, -1.0),
@@ -1064,18 +1063,25 @@ mod tests {
                 ])
             })
             .collect();
-        let mut sampler = ESS::<f32>::new(Some(29));
+        let mut sampler = ESS::<f32, B>::new(Some(29));
         let result = sampler
             .process(
                 &StandardNormal,
                 &(),
                 ESSInit::new(init).unwrap(),
-                ESSConfig::<f32>::default(),
+                ESSConfig::<f32, B>::default(),
                 Callbacks::empty().with_terminator(MaxSteps(100)),
             )
             .unwrap();
         assert_eq!(result.dimension, (8, 101, 2));
         assert!(result.evals.f() >= 808);
+    }
+
+    #[test]
+    fn ess_retains_provider_native_f32_chain() {
+        check_provider_native_f32_chain::<NalgebraProvider>();
+        #[cfg(feature = "backend-faer")]
+        check_provider_native_f32_chain::<crate::FaerProvider>();
     }
 
     #[test]

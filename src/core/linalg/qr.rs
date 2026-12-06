@@ -1,4 +1,4 @@
-use super::{LinearAlgebra, Matrix, NalgebraProvider, RealScalar, Vector};
+use super::{LinearAlgebra, Matrix, RealScalar, Vector};
 
 /// Capability for solving dense least-squares systems and inspecting pivoted QR factors.
 ///
@@ -44,40 +44,6 @@ pub trait QrLeastSquares<T: RealScalar>: LinearAlgebra<T> {
                 .collect(),
         )
     }
-}
-
-impl<T: RealScalar + nalgebra::RealField> QrLeastSquares<T> for NalgebraProvider {
-    fn qr_least_squares(
-        matrix: Self::MatrixStorage,
-        mut rhs: Self::VectorStorage,
-    ) -> Option<Self::VectorStorage> {
-        let (rows, cols) = matrix.shape();
-        if rows < cols || rows != rhs.len() {
-            return None;
-        }
-        let qr = matrix.qr();
-        qr.q_tr_mul(&mut rhs);
-        qr.r()
-            .solve_upper_triangular(&rhs.rows(0, cols))
-            .filter(Self::vec_all_finite)
-    }
-
-    fn pivoted_qr_diagonal(matrix: Self::MatrixStorage) -> Self::VectorStorage {
-        let upper = matrix.col_piv_qr().r();
-        Self::vector_from_vec(
-            (0..upper.nrows().min(upper.ncols()))
-                .map(|i| upper[(i, i)])
-                .collect(),
-        )
-    }
-}
-
-#[cfg(feature = "backend-ndarray")]
-impl<T> QrLeastSquares<T> for super::NdArrayProvider
-where
-    Self: LinearAlgebra<T>,
-    T: RealScalar,
-{
 }
 
 fn householder<T: RealScalar, B: LinearAlgebra<T>>(

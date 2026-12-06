@@ -1124,16 +1124,15 @@ mod tests {
         assert_eq!(solver.median_history, reference.median_history);
     }
 
-    #[test]
-    fn cmaes_runs_f32_with_full_covariance_and_bounds() {
+    fn check_f32_full_covariance_and_bounds<B: SymmetricEigen<f32>>() {
         let bounds = Bounds::new([(-3.0_f32, 3.0), (-3.0, 3.0)]).unwrap();
         let config = CMAESConfig {
             population_size: 20,
             initial_sigma: 0.7,
-            ..CMAESConfig::<f32>::default()
+            ..CMAESConfig::<f32, B>::default()
         }
         .with_transform(bounds);
-        let mut algorithm = CMAES::<f32>::new(Some(31));
+        let mut algorithm = CMAES::<f32, B>::new(Some(31));
         assert!(algorithm.search_covariance().is_none());
         let result = algorithm
             .process(
@@ -1149,6 +1148,13 @@ mod tests {
         let search_covariance = algorithm.search_covariance().unwrap();
         assert_eq!(search_covariance.rows(), 2);
         assert!((0..2).all(|i| search_covariance.get(i, i) > 0.0));
+    }
+
+    #[test]
+    fn cmaes_runs_f32_with_full_covariance_and_bounds() {
+        check_f32_full_covariance_and_bounds::<NalgebraProvider>();
+        #[cfg(feature = "backend-faer")]
+        check_f32_full_covariance_and_bounds::<crate::FaerProvider>();
     }
 
     #[test]

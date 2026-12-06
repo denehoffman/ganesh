@@ -1,10 +1,37 @@
 use crate::error::GaneshResult;
 use crate::traits::{AbortSignal, CheckpointableAlgorithm, Status, StopReason, Terminator};
 use parking_lot::Mutex;
-use std::{ops::ControlFlow, sync::Arc};
+use std::{any::type_name, ops::ControlFlow, sync::Arc};
 
 mod file;
 pub use file::{CheckpointFile, DiskCheckpoint};
+
+pub(crate) fn checkpoint_type_name<T>() -> String {
+    let name = type_name::<T>();
+    let mut stable_name = String::with_capacity(name.len());
+    let separator = |c: char| {
+        matches!(
+            c,
+            ' ' | '(' | ')' | '<' | '>' | ',' | '[' | ']' | ';' | '&' | '*'
+        )
+    };
+
+    // Version-one checkpoints record provider paths, including inside generic line searches.
+    for part in name.split_inclusive(separator) {
+        let path = part.trim_end_matches(separator);
+        stable_name.push_str(match path {
+            "ganesh::core::linalg::nalgebra_backend::NalgebraProvider" => {
+                "ganesh::core::linalg::NalgebraProvider"
+            }
+            "ganesh::core::linalg::ndarray_backend::NdArrayProvider" => {
+                "ganesh::core::linalg::NdArrayProvider"
+            }
+            _ => path,
+        });
+        stable_name.push_str(&part[path.len()..]);
+    }
+    stable_name
+}
 
 /// Action taken after a checkpoint is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

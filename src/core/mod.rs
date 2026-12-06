@@ -35,6 +35,8 @@ pub use scalar::{RandomScalar, RealScalar};
 
 /// Linear algebra provider traits and implementations.
 pub mod linalg;
+#[cfg(feature = "backend-faer")]
+pub use linalg::FaerProvider;
 #[cfg(feature = "backend-ndarray")]
 pub use linalg::NdArrayProvider;
 pub use linalg::{

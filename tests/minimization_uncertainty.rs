@@ -176,6 +176,15 @@ fn ndarray_reports_the_resolved_subspace() {
     assert_rotated_rank_deficiency(&fit);
 }
 
+#[cfg(feature = "backend-faer")]
+#[test]
+fn faer_reports_the_resolved_subspace() {
+    let fit = LBFGSB::<f64, ganesh::FaerProvider>::default()
+        .process_default(&FlatDirection, &(), [0.0, 0.0])
+        .unwrap();
+    assert_rotated_rank_deficiency(&fit);
+}
+
 #[test]
 fn rank_uses_relative_curvature_and_rejects_indefinite_hessians() {
     let mut status = GradientStatus::<f64>::default();

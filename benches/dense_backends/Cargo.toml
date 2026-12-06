@@ -1,0 +1,17 @@
+[package]
+name = "ganesh-dense-backends"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+allocations = ["dep:allocation-counter"]
+
+[dependencies]
+allocation-counter = { version = "0.8.1", optional = true }
+faer = { version = "0.24.4", default-features = false, features = ["std", "linalg"] }
+fastrand = "2.5.0"
+ganesh = { path = "../..", features = ["backend-ndarray"] }
+nalgebra = "0.35.0"
+ndarray = "0.17.2"
+ndarray-linalg = "0.18.1"
