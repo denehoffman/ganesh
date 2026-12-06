@@ -17,7 +17,9 @@ pub use checkpoints::{
 
 /// Diagnostics computed from retained MCMC chains.
 pub mod mcmc_diagnostics;
-pub use mcmc_diagnostics::MCMCDiagnostics;
+pub use mcmc_diagnostics::{
+    independent_chain_diagnostics, IndependentChainDiagnostics, MCMCDiagnostics,
+};
 
 /// Shared evaluation-count bookkeeping.
 pub mod eval_counts;

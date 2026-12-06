@@ -1,7 +1,11 @@
 use crate::{DVector, Float};
 use nalgebra::Complex;
-use rustfft::FftPlanner;
+use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+mod independent;
+pub use independent::{independent_chain_diagnostics, IndependentChainDiagnostics};
 
 /// Estimate integrated autocorrelation time per parameter, in retained steps.
 ///
@@ -37,6 +41,52 @@ fn finite_scale(mut values: impl Iterator<Item = Float>) -> Option<Float> {
     })
 }
 
+struct AutocovarianceFft {
+    input: Vec<Complex<Float>>,
+    scratch: Vec<Complex<Float>>,
+    forward: Arc<dyn Fft<Float>>,
+    inverse: Arc<dyn Fft<Float>>,
+    steps: usize,
+}
+
+impl AutocovarianceFft {
+    fn new(steps: usize) -> Option<Self> {
+        let len = steps.checked_next_power_of_two()?.checked_mul(2)?;
+        let mut planner = FftPlanner::new();
+        let forward = planner.plan_fft_forward(len);
+        let inverse = planner.plan_fft_inverse(len);
+        let scratch_len = forward
+            .get_inplace_scratch_len()
+            .max(inverse.get_inplace_scratch_len());
+        let zero = Complex::new(0.0, 0.0);
+        Some(Self {
+            input: vec![zero; len],
+            scratch: vec![zero; scratch_len],
+            forward,
+            inverse,
+            steps,
+        })
+    }
+
+    // Each lag is scaled by the same FFT length. Callers can normalize by lag zero
+    // for autocorrelations or by the FFT length and draw count for autocovariances.
+    fn lag_sums(&mut self, centered: impl ExactSizeIterator<Item = Float>) -> &[Complex<Float>] {
+        debug_assert_eq!(centered.len(), self.steps);
+        for (slot, value) in self.input.iter_mut().zip(centered) {
+            *slot = Complex::new(value, 0.0);
+        }
+        self.input[self.steps..].fill(Complex::new(0.0, 0.0));
+        self.forward
+            .process_with_scratch(&mut self.input, &mut self.scratch);
+        for frequency in &mut self.input {
+            *frequency = Complex::new(frequency.norm_sqr(), 0.0);
+        }
+        self.inverse
+            .process_with_scratch(&mut self.input, &mut self.scratch);
+        &self.input[..self.steps]
+    }
+}
+
 fn autocorrelation_times(chains: &[Vec<DVector<Float>>], c: Option<Float>) -> DVector<Float> {
     let Some((steps, parameters)) = chain_shape(chains) else {
         return DVector::zeros(0);
@@ -45,23 +95,10 @@ fn autocorrelation_times(chains: &[Vec<DVector<Float>>], c: Option<Float>) -> DV
     if steps < 4 || !c.is_finite() || c <= 0.0 {
         return DVector::from_element(parameters, Float::NAN);
     }
-    let Some(fft_len) = steps
-        .checked_next_power_of_two()
-        .and_then(|n| n.checked_mul(2))
-    else {
+    let Some(mut fft) = AutocovarianceFft::new(steps) else {
         return DVector::from_element(parameters, Float::NAN);
     };
 
-    let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft_forward(fft_len);
-    let ifft = planner.plan_fft_inverse(fft_len);
-    let zero = Complex::new(0.0, 0.0);
-    let mut input = vec![zero; fft_len];
-    let mut scratch = vec![
-        zero;
-        fft.get_inplace_scratch_len()
-            .max(ifft.get_inplace_scratch_len())
-    ];
     let mut acf = vec![0.0; steps - 1];
     DVector::from_iterator(
         parameters,
@@ -77,21 +114,13 @@ fn autocorrelation_times(chains: &[Vec<DVector<Float>>], c: Option<Float>) -> DV
                     return Float::NAN;
                 };
                 let mean = values().map(|value| value / scale).sum::<Float>() / steps as Float;
-                for (slot, value) in input.iter_mut().zip(values()) {
-                    *slot = Complex::new(value / scale - mean, 0.0);
-                }
-                input[steps..].fill(zero);
-                fft.process_with_scratch(&mut input, &mut scratch);
-                for frequency in &mut input {
-                    *frequency = Complex::new(frequency.norm_sqr(), 0.0);
-                }
-                ifft.process_with_scratch(&mut input, &mut scratch);
+                let lags = fft.lag_sums(values().map(|value| value / scale - mean));
 
-                let variance = input[0].re;
+                let variance = lags[0].re;
                 if !variance.is_finite() || variance <= 0.0 {
                     return Float::NAN;
                 }
-                for (sum, covariance) in acf.iter_mut().zip(&input[1..steps]) {
+                for (sum, covariance) in acf.iter_mut().zip(&lags[1..]) {
                     *sum += covariance.re / variance;
                 }
             }
@@ -113,6 +142,9 @@ fn autocorrelation_times(chains: &[Vec<DVector<Float>>], c: Option<Float>) -> DV
 }
 
 /// Diagnostics computed from retained MCMC chains.
+///
+/// For rank-normalized diagnostics across separate runs, see
+/// [`independent_chain_diagnostics`].
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MCMCDiagnostics {
     /// Classical split-`R-hat` for each parameter, floored at one.
