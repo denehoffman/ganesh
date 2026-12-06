@@ -4,6 +4,8 @@ pub use abort_signals::{AtomicAbortSignal, CtrlCAbortSignal};
 
 /// [`Callbacks`] and some other implementors of [`Terminator`](`crate::traits::Terminator`) and [`Observer`](`crate::traits::Observer`).
 pub mod callbacks;
+#[cfg(feature = "tracing")]
+pub use callbacks::TracingObserver;
 pub use callbacks::{Callbacks, DebugObserver, MaxSteps, ProgressObserver};
 
 /// Checkpoint helpers and signal-triggered checkpointing utilities.

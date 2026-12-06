@@ -7,6 +7,11 @@ use std::{
     ops::ControlFlow,
 };
 
+#[cfg(feature = "tracing")]
+mod tracing_observer;
+#[cfg(feature = "tracing")]
+pub use tracing_observer::TracingObserver;
+
 #[cold]
 fn notify_run_observers<S>(
     observers: &mut [Box<dyn RunObserver<S>>],
