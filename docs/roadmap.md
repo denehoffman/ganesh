@@ -72,8 +72,9 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Add a runnable `num-dual` recipe with fused point derivatives and a maryada interval evaluation of the same model (§6.1, `13f4412`).
 - [x] Build and install a downstream Python wheel in CI to verify config validation, callback exceptions, stop reports, and generated stubs (§6.2, `12d0696`).
 - [x] Add an optional structured tracing observer with run IDs, sampled progress, and typed stop reasons (§6.3, `23d22cd`).
-- [x] Compare faer, nalgebra, and ndarray on dense kernels and whole Levenberg–Marquardt fits (§6.4).
-- [x] Support faer as a selectable native Rust backend in both precisions, including checkpoints, and give each provider its own module (§6.4).
+- [x] Compare faer, nalgebra, and ndarray on dense kernels and whole Levenberg–Marquardt fits (§6.4, `ea2e107`).
+- [x] Support faer as a selectable native Rust backend in both precisions, including checkpoints, and give each provider its own module (§6.4, `ea2e107`).
+- [x] Seed stochastic solvers and fixed parallel restarts from `rand_core`, add a borrowed fastrand adapter, and document reproducibility and checkpoints (§6.5).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -187,7 +188,7 @@ A local AIES run of 32,000 sweeps with 12 walkers in four dimensions took 20.49 
 | 2 | **Downstream Python compatibility fixture** | 4 | 2 | Build a tiny real PyO3 extension in CI. Verify config validation, user exception identity, typed stop reports, and `maturin` stub generation. Point downstream users to an example they can copy. [Runnable fixture](../tests/downstream_python/README.md) · [PyO3](https://pyo3.rs/) |
 | 3 | **Structured `tracing` observer** | 4 | 2 | Emit borrowed status, run/phase identifiers, and termination events. Keep tracing optional and benchmark with no subscriber and sampled progress logging. [Observer](../src/core/callbacks/tracing_observer.rs) · [Benchmark](../benches/tracing_observer.rs) |
 | 4 | **`faer` backend** | 3 | 3 | Benchmark dense factorization, QR, and symmetric eigen workloads and whole solves against nalgebra and ndarray. Offer a selectable faer provider with native storage, both scalar precisions, and checkpoint support. [Experiment and results](../benches/dense_backends/README.md) · [Provider](../src/core/linalg/faer_backend.rs) |
-| 5 | **Seed and ecosystem RNG interoperability** | 3 | 3 | Clarify reproducibility across versions and threads. Offer optional adapters for caller-supplied `rand_core` generators where practical. Keep current seeded fast paths and define checkpoint implications before changing defaults. [Rand migration and traits](https://rust-random.github.io/book/update-0.10.html) |
+| 5 | **Seed and ecosystem RNG interoperability** | 3 | 3 | Seed stochastic solvers and fixed parallel restarts from one `rand_core` draw. Let downstream code borrow ganesh's fastrand stream through a rand-compatible adapter. Document reproducibility across versions, thread counts, and checkpoints. [RNG module](../src/core/rng.rs) · [Rand migration and traits](https://rust-random.github.io/book/update-0.10.html) |
 | 6 | **`egobox` Bayesian optimization recipe** | 3 | 2 | Share a model between a small expensive-evaluation Bayesian search and local ganesh refinement. Show how to budget both parts. [egobox](https://github.com/relf/egobox) |
 | 7 | **Solver selection and fit cookbook** | 4 | 2 | One concise decision table and runnable examples for bounds, residuals, multimodality, uncertainty, scaling, rejected-domain trials, and certified enclosure objectives. Use real examples and show the stop/status fields users should check. [Existing examples](../README.md#examples) |
 

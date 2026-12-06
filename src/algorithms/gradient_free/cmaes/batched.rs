@@ -60,6 +60,14 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> BatchedCMAES<T, B> {
         }
     }
 
+    /// Seed this solver with one `u64` from a caller-owned RNG.
+    ///
+    /// The solver owns the resulting stream. See [`crate::core::rng`] for reproducibility details.
+    #[cfg(feature = "rand-core")]
+    pub fn from_rng(rng: &mut (impl rand_core::Rng + ?Sized)) -> Self {
+        Self::new(Some(rng.next_u64()))
+    }
+
     /// Reserve the cost of each whole batch before dispatching it.
     ///
     /// If the budget cannot cover the starting point, initialization returns an

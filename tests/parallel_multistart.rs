@@ -55,10 +55,25 @@ fn seeded_runs_match_serial_results_across_pool_sizes() {
         )
     };
 
+    #[cfg(feature = "rand-core")]
+    let (base_seed, restarts) = {
+        let mut source = fastrand::Rng::with_seed(7);
+        let mut reference = source.clone();
+        let base_seed = reference.u64(..);
+        let restarts = ParallelRestarts::from_rng(
+            12,
+            &mut ganesh::core::rng::FastrandAdapter::new(&mut source),
+        );
+        assert_eq!(source, reference);
+        (base_seed, restarts)
+    };
+    #[cfg(not(feature = "rand-core"))]
+    let (base_seed, restarts) = (7, ParallelRestarts::new(12, 7));
+
     let serial = minimize_multistart(
         &problem,
         &(),
-        &mut |index, _: &MultiStartState| make_run(index, restart_seed(7, index)),
+        &mut |index, _: &MultiStartState| make_run(index, restart_seed(base_seed, index)),
         &mut FixedRestarts::new(12),
     )
     .unwrap();
@@ -67,7 +82,7 @@ fn seeded_runs_match_serial_results_across_pool_sizes() {
             &problem,
             &(),
             &pool(threads),
-            ParallelRestarts::new(12, 7),
+            restarts.clone(),
             |index, seed| {
                 assert_eq!(rayon::current_num_threads(), threads);
                 make_run(index, seed)
