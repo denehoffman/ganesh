@@ -1,11 +1,11 @@
 //! Scalar- and linear-algebra-generic affine-invariant ensemble sampling.
 
-use crate::algorithms::mcmc::{
-    centered_walkers, ensemble_groups, validate_move_weight, ChainStorageMode, MoveMixture,
-    SampleStream,
+use super::{
+    centered_walkers, ensemble_groups, plan::DefaultSamplingLimit, validate_move_weight,
+    ChainStorageMode, MoveMixture, ProposalCounts, SampleStream, SamplingPlan, SamplingProgress,
 };
 use crate::core::{
-    utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary, MaxSteps,
+    utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary,
     NalgebraProvider, RandomScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
@@ -34,6 +34,12 @@ pub struct EnsembleStatus<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraP
     pub chain_storage: ChainStorageMode,
     /// Number of completed ensemble steps, excluding initialization.
     pub chain_steps: usize,
+    /// Optional run length and output schedule.
+    pub sampling_plan: Option<SamplingPlan>,
+    /// Original sweep numbers, in the order of the retained chain.
+    pub retained_steps: VecDeque<usize>,
+    /// Counts of proposed and accepted transitions in walker order.
+    pub proposals: Vec<ProposalCounts>,
 }
 
 impl<T, B> Default for EnsembleStatus<T, B>
@@ -50,6 +56,9 @@ where
             evals: EvalCounts::default(),
             chain_storage: ChainStorageMode::default(),
             chain_steps: 0,
+            sampling_plan: None,
+            retained_steps: VecDeque::new(),
+            proposals: Vec::new(),
         }
     }
 }
@@ -114,7 +123,7 @@ where
 {
     pub(super) fn summary(&self, parameter_names: Option<Vec<String>>) -> MCMCSummary<T, B> {
         let mut message = self.message.clone();
-        if message.stop_reason() == Some(StopReason::StepLimit) {
+        if self.sampling_plan.is_none() && message.stop_reason() == Some(StopReason::StepLimit) {
             message.status_type = StatusType::Success;
         }
         let first_chain = self.chain.first();
@@ -123,6 +132,9 @@ where
             .and_then(VecDeque::front)
             .or_else(|| self.walkers.first())
             .map_or(0, Vector::len);
+        let warmup_sweeps = self
+            .sampling_plan
+            .map_or(0, |plan| self.chain_steps.min(plan.warmup()));
         MCMCSummary {
             parameter_names,
             message,
@@ -133,6 +145,13 @@ where
                 .collect(),
             evals: self.evals,
             dimension: (self.chain.len(), steps, variables),
+            sampling: SamplingProgress {
+                plan: self.sampling_plan,
+                warmup_sweeps,
+                draw_sweeps: self.chain_steps - warmup_sweeps,
+                retained_steps: self.retained_steps.iter().copied().collect(),
+                proposals: self.proposals.clone(),
+            },
         }
     }
 
@@ -143,12 +162,14 @@ where
         walkers: &[Vector<T, B>],
         transform: Option<&dyn Transform<T, B>>,
         storage: ChainStorageMode,
+        plan: Option<SamplingPlan>,
     ) -> Result<(), E>
     where
         P: LogDensity<T, B, U, E>,
     {
         self.reset();
         self.chain_storage = storage;
+        self.sampling_plan = plan;
         let mut prepared = Vec::with_capacity(walkers.len());
         for (index, point) in walkers.iter().enumerate() {
             match InitialWalker::prepare(point, transform) {
@@ -177,10 +198,11 @@ where
             }
             log_density.push(density);
         }
+        let retain_initial = plan.is_none() && storage.retains(0);
         (self.walkers, self.chain) = prepared
             .into_iter()
             .map(|walker| {
-                let chain = if storage.retains(0) {
+                let chain = if retain_initial {
                     VecDeque::from([walker.external])
                 } else {
                     VecDeque::new()
@@ -189,6 +211,11 @@ where
             })
             .unzip();
         self.log_density = log_density;
+        self.proposals
+            .resize(walkers.len(), ProposalCounts::default());
+        if retain_initial {
+            self.retained_steps.push_back(0);
+        }
         self.message.initialize();
         Ok(())
     }
@@ -199,7 +226,8 @@ where
         stream: Option<&SampleStream<T, B>>,
     ) {
         self.chain_steps += 1;
-        let stream = stream.filter(|stream| stream.includes(self.chain_steps));
+        let plan = self.sampling_plan;
+        let stream = stream.filter(|stream| stream.includes(self.chain_steps, plan));
         // Untransformed output can borrow the live ensemble. When a transform is present,
         // share the mapped positions between the callback and retention on streamed sweeps.
         let external: Option<Vec<_>> = stream.and(transform).map(|transform| {
@@ -211,11 +239,17 @@ where
         let result = stream.map_or(Ok(()), |stream| {
             stream.emit(
                 self.chain_steps,
+                plan,
                 external.as_deref().unwrap_or(&self.walkers),
             )
         });
-        if self.chain_storage.retains(self.chain_steps) {
-            let limit = self.chain_storage.history_limit();
+        let limit = self.chain_storage.history_limit();
+        let retain = plan.map_or_else(
+            || self.chain_storage.retains(self.chain_steps),
+            |plan| limit != Some(0) && plan.includes(self.chain_steps),
+        );
+        if retain {
+            Self::retain(&mut self.retained_steps, self.chain_steps, limit);
             if let Some(external) = external {
                 Self::retain_walkers(&mut self.chain, external, limit);
             } else {
@@ -242,25 +276,36 @@ where
         limit: Option<usize>,
     ) {
         for (chain, walker) in chains.iter_mut().zip(external) {
-            if let Some(limit) = limit {
-                if limit == 0 {
-                    chain.clear();
-                    continue;
-                }
-                if chain.len() >= limit {
-                    chain.drain(..=chain.len() - limit);
-                }
-            }
-            chain.push_back(walker);
+            Self::retain(chain, walker, limit);
         }
     }
 
-    pub(super) fn check_sample_output(&self) -> ControlFlow<()> {
-        if self.message.stop_reason() == Some(StopReason::SampleOutputFailure) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
+    fn retain<V>(history: &mut VecDeque<V>, value: V, limit: Option<usize>) {
+        if let Some(limit) = limit {
+            if limit == 0 {
+                history.clear();
+                return;
+            }
+            if history.len() >= limit {
+                history.drain(..=history.len() - limit);
+            }
         }
+        history.push_back(value);
+    }
+
+    pub(super) fn check_sampling_termination(&mut self) -> ControlFlow<()> {
+        if self.message.stop_reason() == Some(StopReason::SampleOutputFailure) {
+            return ControlFlow::Break(());
+        }
+        if self
+            .sampling_plan
+            .is_some_and(|plan| self.chain_steps >= plan.total_sweeps())
+        {
+            self.message.succeed_with_message("sampling plan completed");
+            self.message.set_stop_reason(StopReason::SamplingComplete);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
     }
 
     pub(super) fn evaluate_proposal<U, E>(
@@ -272,7 +317,15 @@ where
         match problem.log_density(point, args) {
             Ok(density) => {
                 self.evals.record_f();
-                Ok(Some(density))
+                if density.is_finite() || density == -T::infinity() {
+                    Ok(Some(density))
+                } else {
+                    self.message.fail_with_message(
+                        "proposed log density must be finite or negative infinity",
+                    );
+                    self.message.set_stop_reason(StopReason::NumericalFailure);
+                    Ok(None)
+                }
             }
             Err(error) => {
                 let Some(limit) = problem.exhausted_log_density_limit(&error) else {
@@ -357,13 +410,14 @@ where
     fn check_invariants(&mut self) -> ControlFlow<()> {
         // Output errors stop at the post-step termination check so the completed sweep counts.
         if (matches!(self.message.status_type, StatusType::Failed)
-            && self.check_sample_output().is_continue())
+            && self.message.stop_reason() != Some(StopReason::SampleOutputFailure))
             || self.message.stop_reason() == Some(StopReason::EvaluationLimit)
         {
             return ControlFlow::Break(());
         }
-        if self.log_density.iter().any(|value| value.is_nan()) {
-            self.message.fail_with_message("walker log density is NaN");
+        if self.log_density.iter().any(|value| !value.is_finite()) {
+            self.message
+                .fail_with_message("current walker log densities must be finite");
             self.message.set_stop_reason(StopReason::NumericalFailure);
             return ControlFlow::Break(());
         }
@@ -397,6 +451,7 @@ pub struct AIESConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvi
     /// Chain retention policy.
     chain_storage: ChainStorageMode,
     sample_stream: Option<SampleStream<T, B>>,
+    sampling_plan: Option<SamplingPlan>,
     /// Optional names for the sampled parameters.
     parameter_names: Option<Vec<String>>,
     /// Optional coordinate transform.
@@ -420,6 +475,7 @@ where
             moves: None,
             chain_storage: ChainStorageMode::default(),
             sample_stream: None,
+            sampling_plan: None,
             parameter_names: None,
             transform: None,
         }
@@ -465,6 +521,12 @@ where
     /// Select how much chain history is retained.
     pub const fn with_chain_storage(mut self, chain_storage: ChainStorageMode) -> Self {
         self.chain_storage = chain_storage;
+        self
+    }
+
+    /// Set the run length and output schedule.
+    pub const fn with_sampling_plan(mut self, plan: SamplingPlan) -> Self {
+        self.sampling_plan = Some(plan);
         self
     }
 
@@ -600,6 +662,7 @@ where
             })
         {
             status.reset();
+            status.sampling_plan = config.sampling_plan;
             status
                 .message
                 .fail_with_message("AIES walk move requires at least three walkers");
@@ -614,6 +677,7 @@ where
             &init.walkers,
             config.transform.as_deref(),
             config.chain_storage,
+            config.sampling_plan,
         )
     }
 
@@ -695,6 +759,12 @@ where
             }
         }
         self.rng = rng;
+        for counts in &mut status.proposals {
+            counts.record(1, 0);
+        }
+        for (index, _, _) in previous {
+            status.proposals[index].record(0, 1);
+        }
         status.message.step_with_message(message);
         status.finish_sweep(config.transform.as_deref(), config.sample_stream.as_ref());
         Ok(())
@@ -705,7 +775,7 @@ where
         status: &mut EnsembleStatus<T, B>,
         _config: &Self::Config,
     ) -> ControlFlow<()> {
-        status.check_sample_output()
+        status.check_sampling_termination()
     }
 
     fn summarize(
@@ -723,14 +793,14 @@ where
     fn reset(&mut self) {}
 
     fn default_callbacks() -> Callbacks<Self, P, EnsembleStatus<T, B>, U, E, Self::Config> {
-        Callbacks::empty().with_terminator(MaxSteps::default())
+        Callbacks::empty().with_terminator(DefaultSamplingLimit::default())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::EvaluationBudget;
+    use crate::core::{EvaluationBudget, MaxSteps};
     use std::convert::Infallible;
 
     struct StandardNormal;

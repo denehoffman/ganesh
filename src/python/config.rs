@@ -13,7 +13,10 @@ use crate::{
             SimulatedAnnealingConfig,
         },
         line_search::{HagerZhangLineSearch, MoreThuenteLineSearch, StrongWolfeLineSearch},
-        mcmc::{validate_move_weight, AIESConfig, AIESMove, ChainStorageMode, ESSConfig, ESSMove},
+        mcmc::{
+            validate_move_weight, AIESConfig, AIESMove, ChainStorageMode, ESSConfig, ESSMove,
+            SamplingPlan,
+        },
         particles::{PSOConfig, SwarmTopology, SwarmUpdateMethod, SwarmVelocityInitializer},
     },
     traits::{PeriodicTransform, TransformChain},
@@ -846,6 +849,38 @@ impl PyChainStorage {
     }
 }
 
+/// Warmup, post-warmup sweeps, and output stride for an ensemble sampler.
+#[pyclass(name = "SamplingPlan", frozen, from_py_object)]
+#[derive(Clone, Copy, Debug)]
+pub struct PySamplingPlan(SamplingPlan);
+
+#[pymethods]
+impl PySamplingPlan {
+    #[new]
+    #[pyo3(signature = (warmup, draws, *, stride=1))]
+    fn new(warmup: usize, draws: usize, stride: usize) -> PyResult<Self> {
+        SamplingPlan::new(warmup, draws)
+            .and_then(|plan| plan.with_stride(stride))
+            .map(Self)
+            .map_err(super::ganesh_error)
+    }
+
+    #[getter]
+    const fn warmup(&self) -> usize {
+        self.0.warmup()
+    }
+
+    #[getter]
+    const fn draws(&self) -> usize {
+        self.0.draws()
+    }
+
+    #[getter]
+    const fn stride(&self) -> usize {
+        self.0.stride().get()
+    }
+}
+
 impl PyChainStorage {
     /// Convert to Rust chain-storage settings.
     pub const fn to_rust(&self) -> crate::error::GaneshResult<ChainStorageMode> {
@@ -862,17 +897,19 @@ pub struct PyAIESConfig {
     chain_storage: PyChainStorage,
     parameter_names: Option<Vec<String>>,
     transform: Option<TransformSpec>,
+    sampling_plan: Option<PySamplingPlan>,
 }
 #[pymethods]
 impl PyAIESConfig {
     #[new]
-    #[pyo3(signature = (*, stretch_scale=2.0, moves=None, chain_storage=None, parameter_names=None, transform=None))]
+    #[pyo3(signature = (*, stretch_scale=2.0, moves=None, chain_storage=None, parameter_names=None, transform=None, sampling_plan=None))]
     fn new(
         stretch_scale: f64,
         moves: Option<Vec<PyAIESMove>>,
         chain_storage: Option<PyChainStorage>,
         parameter_names: Option<Vec<String>>,
         transform: Option<&Bound<'_, PyAny>>,
+        sampling_plan: Option<PySamplingPlan>,
     ) -> PyResult<Self> {
         let value = Self {
             stretch_scale,
@@ -880,6 +917,7 @@ impl PyAIESConfig {
             chain_storage: chain_storage.unwrap_or_else(PyChainStorage::full),
             parameter_names,
             transform: parse_transform(transform)?,
+            sampling_plan,
         };
         value.to_rust().map_err(super::ganesh_error)?;
         Ok(value)
@@ -893,6 +931,9 @@ impl PyAIESConfig {
             .with_chain_storage(self.chain_storage.0);
         if let Some(moves) = &self.moves {
             config = config.with_moves(moves.iter().map(|proposal| proposal.0))?;
+        }
+        if let Some(plan) = self.sampling_plan {
+            config = config.with_sampling_plan(plan.0);
         }
         Ok(apply_common!(config, self.parameter_names, self.transform))
     }
@@ -910,11 +951,12 @@ pub struct PyESSConfig {
     chain_storage: PyChainStorage,
     parameter_names: Option<Vec<String>>,
     transform: Option<TransformSpec>,
+    sampling_plan: Option<PySamplingPlan>,
 }
 #[pymethods]
 impl PyESSConfig {
     #[new]
-    #[pyo3(signature = (*, bracket_width=1.0, max_shrink_steps=1000, adaptive_steps=0, direction_scale=1.0, moves=None, chain_storage=None, parameter_names=None, transform=None))]
+    #[pyo3(signature = (*, bracket_width=1.0, max_shrink_steps=1000, adaptive_steps=0, direction_scale=1.0, moves=None, chain_storage=None, parameter_names=None, transform=None, sampling_plan=None))]
     fn new(
         bracket_width: f64,
         max_shrink_steps: usize,
@@ -924,6 +966,7 @@ impl PyESSConfig {
         chain_storage: Option<PyChainStorage>,
         parameter_names: Option<Vec<String>>,
         transform: Option<&Bound<'_, PyAny>>,
+        sampling_plan: Option<PySamplingPlan>,
     ) -> PyResult<Self> {
         let value = Self {
             bracket_width,
@@ -934,6 +977,7 @@ impl PyESSConfig {
             chain_storage: chain_storage.unwrap_or_else(PyChainStorage::full),
             parameter_names,
             transform: parse_transform(transform)?,
+            sampling_plan,
         };
         value.to_rust().map_err(super::ganesh_error)?;
         Ok(value)
@@ -951,6 +995,10 @@ impl PyESSConfig {
         if let Some(moves) = &self.moves {
             config = config.with_moves(moves.iter().map(|proposal| proposal.0))?;
         }
+        if let Some(plan) = self.sampling_plan {
+            config = config.with_sampling_plan(plan.0);
+        }
+        config.validate_sampling_plan()?;
         Ok(apply_common!(config, self.parameter_names, self.transform))
     }
 }
@@ -1100,7 +1148,8 @@ mod tests {
             PyAIESMove::walk(0.2).unwrap(),
         ];
         let storage = PyChainStorage::sampled(10, Some(500)).unwrap();
-        PyAIESConfig::new(2.0, Some(moves), Some(storage), None, None)
+        let plan = PySamplingPlan::new(10, 20, 2).unwrap();
+        PyAIESConfig::new(2.0, Some(moves), Some(storage), None, None, Some(plan))
             .unwrap()
             .to_rust()
             .unwrap();
@@ -1109,10 +1158,20 @@ mod tests {
             PyESSMove::differential(0.5).unwrap(),
             PyESSMove::global_move(1.0, 0.001, 5, 0.5).unwrap(),
         ];
-        PyESSConfig::new(1.0, 1000, 0, 1.0, Some(moves), None, None, None)
-            .unwrap()
-            .to_rust()
-            .unwrap();
+        PyESSConfig::new(
+            1.0,
+            1000,
+            10,
+            1.0,
+            Some(moves),
+            None,
+            None,
+            None,
+            Some(plan),
+        )
+        .unwrap()
+        .to_rust()
+        .unwrap();
     }
 
     #[test]
@@ -1125,6 +1184,9 @@ mod tests {
         assert!(PyChainStorage::sampled(0, Some(1)).is_err());
         assert!(PyChainStorage::sampled(1, Some(0)).is_err());
         let moves = vec![PyAIESMove::walk(f64::MAX).unwrap(); 2];
-        assert!(PyAIESConfig::new(2.0, Some(moves), None, None, None).is_err());
+        assert!(PyAIESConfig::new(2.0, Some(moves), None, None, None, None).is_err());
+        assert!(PySamplingPlan::new(0, 1, 0).is_err());
+        let plan = PySamplingPlan::new(1, 2, 1).unwrap();
+        assert!(PyESSConfig::new(1.0, 1000, 2, 1.0, None, None, None, None, Some(plan)).is_err());
     }
 }

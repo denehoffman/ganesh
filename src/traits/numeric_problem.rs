@@ -151,6 +151,8 @@ pub trait ScalarLogDensity<
 >
 {
     /// Evaluate the log density at `x`.
+    /// Ensemble samplers accept finite values on support and negative infinity
+    /// outside support. Initial walkers must start at finite log density.
     ///
     /// # Errors
     /// Returns an error when density evaluation fails.

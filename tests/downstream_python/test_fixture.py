@@ -28,6 +28,11 @@ class DownstreamPythonTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ganesh.VectorInit([])
         self.assertIsInstance(ganesh.ESSMove.global_move(), ganesh.ESSMove)
+        plan = ganesh.SamplingPlan(10, 20, stride=2)
+        self.assertEqual((plan.warmup, plan.draws, plan.stride), (10, 20, 2))
+        self.assertIsInstance(ganesh.AIESConfig(sampling_plan=plan), ganesh.AIESConfig)
+        with self.assertRaises(ganesh.GaneshConfigError):
+            ganesh.ESSConfig(sampling_plan=plan, adaptive_steps=11)
 
         wrong_dimension = ganesh.LBFGSBConfig(bounds=[(-1.0, 1.0)] * 2)
         report = minimize(quadratic, self.init, wrong_dimension, ganesh.MaxSteps(5))
@@ -126,6 +131,8 @@ class DownstreamPythonTest(unittest.TestCase):
             ('StatusMessage', 'completed_steps', 'int | None'),
             ('StatusSnapshot', 'step', 'int'),
             ('ESSMove', 'global_move', 'ESSMove'),
+            ('SamplingPlan', 'stride', 'int'),
+            ('MCMCSummary', 'draw_sweeps', 'int'),
         ):
             method = next(
                 node

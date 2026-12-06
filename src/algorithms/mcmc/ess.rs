@@ -2,17 +2,19 @@
 
 #![allow(clippy::suboptimal_flops)]
 
-use crate::algorithms::mcmc::{
-    aies::validate_walkers, centered_walkers, ensemble_groups, validate_move_weight,
-    ChainStorageMode, EnsembleStatus, MoveMixture, SampleStream,
+use super::{
+    aies::validate_walkers, centered_walkers, ensemble_groups, plan::DefaultSamplingLimit,
+    validate_move_weight, ChainStorageMode, EnsembleStatus, MoveMixture, SampleStream,
+    SamplingPlan,
 };
 use crate::core::{
-    utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, MaxSteps,
-    NalgebraProvider, RandomScalar, Vector,
+    utils::sample_standard_normal, Callbacks, LinearAlgebra, MCMCSummary, NalgebraProvider,
+    RandomScalar, Vector,
 };
 use crate::error::{GaneshError, GaneshResult};
 use crate::traits::{
-    Algorithm, LogDensity, StopReason, SupportsParameterNames, Transform, TransformedProblem,
+    Algorithm, LogDensity, Status, StopReason, SupportsParameterNames, Transform,
+    TransformedProblem,
 };
 use fastrand::Rng;
 use std::{cell::OnceCell, marker::PhantomData, ops::ControlFlow};
@@ -455,6 +457,7 @@ pub struct ESSConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvid
     /// Chain retention policy.
     chain_storage: ChainStorageMode,
     sample_stream: Option<SampleStream<T, B>>,
+    sampling_plan: Option<SamplingPlan>,
     /// Optional names for the sampled parameters.
     parameter_names: Option<Vec<String>>,
     /// Optional coordinate transform.
@@ -481,6 +484,7 @@ where
             direction_scale: T::one(),
             chain_storage: ChainStorageMode::default(),
             sample_stream: None,
+            sampling_plan: None,
             parameter_names: None,
             transform: None,
         }
@@ -554,7 +558,9 @@ where
         Ok(self)
     }
 
-    /// Set the number of initial scale-adaptation steps.
+    /// Set the number of initial sweeps during which ESS adapts its direction scale.
+    /// A value of zero disables adaptation. With a [`SamplingPlan`], this count must
+    /// fit within its warmup.
     pub const fn with_adaptive_steps(mut self, adaptive_steps: usize) -> Self {
         self.adaptive_steps = adaptive_steps;
         self
@@ -578,6 +584,24 @@ where
     pub const fn with_chain_storage(mut self, chain_storage: ChainStorageMode) -> Self {
         self.chain_storage = chain_storage;
         self
+    }
+
+    /// Set the run length and output schedule.
+    pub const fn with_sampling_plan(mut self, plan: SamplingPlan) -> Self {
+        self.sampling_plan = Some(plan);
+        self
+    }
+
+    pub(crate) fn validate_sampling_plan(&self) -> GaneshResult<()> {
+        if self
+            .sampling_plan
+            .is_some_and(|plan| self.adaptive_steps > plan.warmup())
+        {
+            return Err(GaneshError::ConfigError(
+                "ESS adaptive steps cannot exceed sampling plan warmup".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Send selected completed sweeps to an output callback.
@@ -625,6 +649,7 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> ESSInit<T, B> {
 pub struct ESS<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,
     direction_scale: T,
+    sweep_proposals: Vec<usize>,
     _provider: PhantomData<(T, B)>,
 }
 
@@ -638,6 +663,7 @@ where
         Self {
             rng: seed.map_or_else(Rng::new, Rng::with_seed),
             direction_scale: T::one(),
+            sweep_proposals: Vec::new(),
             _provider: PhantomData,
         }
     }
@@ -687,19 +713,30 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<(), E> {
+        if let Err(error) = config.validate_sampling_plan() {
+            status.reset();
+            status.sampling_plan = config.sampling_plan;
+            status.message.fail_with_message(error.to_string());
+            status
+                .message
+                .set_stop_reason(StopReason::InvalidInitialization);
+            return Ok(());
+        }
         self.direction_scale = config.direction_scale;
+        self.sweep_proposals.resize(init.walkers.len(), 0);
         status.initialize_walkers(
             problem,
             args,
             &init.walkers,
             config.transform.as_deref(),
             config.chain_storage,
+            config.sampling_plan,
         )
     }
 
     fn step(
         &mut self,
-        current_step: usize,
+        _current_step: usize,
         problem: &P,
         status: &mut EnsembleStatus<T, B>,
         args: &U,
@@ -839,7 +876,7 @@ where
                     walker_expansions += 1;
                 }
                 expansion_steps += walker_expansions;
-                for _ in 0..config.max_shrink_steps {
+                for attempt in 0..config.max_shrink_steps {
                     let coordinate = left + (right - left) * T::random_unit(&mut rng);
                     let proposal = walker.add_scaled(&direction, coordinate);
                     let Some(proposal_log_density) =
@@ -850,6 +887,7 @@ where
                     if proposal_log_density > slice_level {
                         walkers[walker_index] = proposal;
                         log_density[walker_index] = proposal_log_density;
+                        self.sweep_proposals[walker_index] = attempt + 1;
                         continue 'walkers;
                     }
                     if coordinate < T::zero() {
@@ -870,11 +908,17 @@ where
         status.walkers = walkers;
         status.log_density = log_density;
         self.rng = rng;
-        if current_step <= config.adaptive_steps {
+        for (counts, &proposed) in status.proposals.iter_mut().zip(&self.sweep_proposals) {
+            counts.record(proposed, 1);
+        }
+        if status.chain_steps < config.adaptive_steps {
             let total = expansion_steps + contraction_steps;
-            if total > 0 {
-                self.direction_scale =
+            if expansion_steps > 0 {
+                let next_scale =
                     self.direction_scale * T::literal(2.0 * expansion_steps as f64 / total as f64);
+                if next_scale.is_finite() && next_scale > T::zero() {
+                    self.direction_scale = next_scale;
+                }
             }
         }
         match selected_move {
@@ -891,7 +935,7 @@ where
         status: &mut EnsembleStatus<T, B>,
         _config: &Self::Config,
     ) -> ControlFlow<()> {
-        status.check_sample_output()
+        status.check_sampling_termination()
     }
 
     fn summarize(
@@ -911,14 +955,14 @@ where
     }
 
     fn default_callbacks() -> Callbacks<Self, P, EnsembleStatus<T, B>, U, E, Self::Config> {
-        Callbacks::empty().with_terminator(MaxSteps::default())
+        Callbacks::empty().with_terminator(DefaultSamplingLimit::default())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::EvaluationBudget;
+    use crate::core::{EvaluationBudget, MaxSteps};
     use crate::traits::StatusType;
     use std::convert::Infallible;
 
@@ -944,6 +988,33 @@ mod tests {
                 .iter()
                 .any(|(center, radius)| (x - center).abs() < *radius);
             Ok(if inside { 0.0 } else { f64::NEG_INFINITY })
+        }
+    }
+
+    #[test]
+    fn ess_adapts_exactly_the_configured_number_of_warmup_sweeps() {
+        for (adaptive, scale) in [(0, 1.0), (1, 2.0), (2, 4.0)] {
+            let mut sampler = ESS::<f64>::new(Some(42));
+            let result = sampler
+                .process_with_default_callbacks(
+                    &UniformPockets([(0.0, 100.0); 3]),
+                    &(),
+                    ESSInit::new(vec![[0.0].into(); 3]).unwrap(),
+                    ESSConfig::default()
+                        .with_sampling_plan(SamplingPlan::new(2, 3).unwrap())
+                        .with_adaptive_steps(adaptive)
+                        .with_max_shrink_steps(1)
+                        .unwrap(),
+                )
+                .unwrap();
+            assert_eq!(
+                result.message.stop_reason(),
+                Some(StopReason::SamplingComplete)
+            );
+            assert_eq!(sampler.direction_scale, scale);
+            assert_eq!(result.sampling.retained_steps, [3, 4, 5]);
+            assert_eq!(result.sampling.proposals[0].proposed, 5);
+            assert_eq!(result.sampling.proposals[0].accepted, 5);
         }
     }
 

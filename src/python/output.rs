@@ -242,6 +242,31 @@ impl PyMCMCSummary {
     const fn dimension(&self) -> (usize, usize, usize) {
         self.inner.dimension
     }
+    /// Completed warmup sweeps.
+    #[getter]
+    const fn warmup_sweeps(&self) -> usize {
+        self.inner.sampling.warmup_sweeps
+    }
+    /// Completed post-warmup sweeps before thinning.
+    #[getter]
+    const fn draw_sweeps(&self) -> usize {
+        self.inner.sampling.draw_sweeps
+    }
+    /// Original sweep numbers in retained order.
+    #[getter]
+    fn retained_steps(&self) -> Vec<usize> {
+        self.inner.sampling.retained_steps.clone()
+    }
+    /// Pairs of proposed and accepted counts in walker order.
+    #[getter]
+    fn proposal_counts(&self) -> Vec<(usize, usize)> {
+        self.inner
+            .sampling
+            .proposals
+            .iter()
+            .map(|counts| (counts.proposed, counts.accepted))
+            .collect()
+    }
     #[getter]
     fn evals(&self) -> PyEvalCounts {
         self.inner.evals.into()
