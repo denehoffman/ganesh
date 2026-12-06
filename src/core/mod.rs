@@ -33,6 +33,9 @@ pub(crate) mod batch;
 pub mod scalar;
 pub use scalar::{RandomScalar, RealScalar};
 
+#[cfg(feature = "rand-core")]
+pub mod rng;
+
 /// Linear algebra provider traits and implementations.
 pub mod linalg;
 #[cfg(feature = "backend-faer")]

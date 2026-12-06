@@ -24,6 +24,14 @@ impl ParallelRestarts {
         }
     }
 
+    /// Read one base seed from a caller-owned RNG before any runs are scheduled.
+    ///
+    /// Each run receives its seed from [`restart_seed`] using its index in the batch.
+    #[cfg(feature = "rand-core")]
+    pub fn from_rng(total_runs: usize, rng: &mut (impl rand_core::Rng + ?Sized)) -> Self {
+        Self::new(total_runs, rng.next_u64())
+    }
+
     /// Let all runs observe the same abort signal. Each run checks it after initialization
     /// and at subsequent step boundaries. The caller controls when the signal is reset.
     pub fn with_abort_signal(mut self, signal: impl AbortSignal + 'static) -> Self {

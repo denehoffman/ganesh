@@ -104,6 +104,48 @@ fn ask_tell_matches_callback_batches_for_both_solvers() {
     );
 }
 
+#[cfg(feature = "rand-core")]
+#[test]
+fn batched_rng_constructors_replay_the_drawn_seed() {
+    use ganesh::core::rng::FastrandAdapter;
+
+    let compare = |actual: &mut dyn AskTell, reference: &mut dyn AskTell| {
+        for _ in 0..=3 {
+            let actual_batch = actual.ask().unwrap().unwrap();
+            let reference_batch = reference.ask().unwrap().unwrap();
+            let entries = |batch: &CandidateBatch| {
+                batch
+                    .candidates()
+                    .map(|candidate| (candidate.id, candidate.x.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(entries(&actual_batch), entries(&reference_batch));
+            actual.tell(&scores(&actual_batch)).unwrap();
+            reference.tell(&scores(&reference_batch)).unwrap();
+        }
+    };
+    let start = [1.0, -1.0];
+    let mut source = fastrand::Rng::with_seed(31);
+    let mut reference = source.clone();
+
+    let mut de = BatchedDifferentialEvolution::from_rng(&mut FastrandAdapter::new(&mut source));
+    let mut de_reference = BatchedDifferentialEvolution::new(Some(reference.u64(..)));
+    assert_eq!(source, reference);
+    compare(
+        &mut de.ask_tell(start, de_config()),
+        &mut de_reference.ask_tell(start, de_config()),
+    );
+
+    let mut cmaes = BatchedCMAES::from_rng(&mut FastrandAdapter::new(&mut source));
+    let mut cmaes_reference = BatchedCMAES::new(Some(reference.u64(..)));
+    assert_eq!(source, reference);
+    compare(
+        &mut cmaes.ask_tell(start, cmaes_config()),
+        &mut cmaes_reference.ask_tell(start, cmaes_config()),
+    );
+    assert_eq!(source, reference);
+}
+
 #[test]
 fn malformed_replies_can_be_repaired_and_discarded_batches_get_fresh_ids() {
     let budget = Arc::new(EvaluationBudget::new(24));

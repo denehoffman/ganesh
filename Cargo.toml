@@ -36,6 +36,7 @@ pyo3 = { version = "0.30.1", optional = true, features = ["experimental-inspect"
 numpy = { version = "0.30.0", optional = true }
 maryada = { version = "0.3.0", default-features = false, features = ["branch"], optional = true }
 rayon = { version = "1.12.0", optional = true }
+rand_core = { version = "0.10.1", optional = true }
 tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]
@@ -53,6 +54,7 @@ backend-ndarray = ["dep:ndarray", "dep:ndarray-linalg"]
 certified = ["dep:maryada"]
 parallel = ["dep:rayon"]
 python = ["dep:pyo3", "dep:numpy"]
+rand-core = ["dep:rand_core"]
 tracing = ["dep:tracing"]
 
 [[bench]]

@@ -234,6 +234,14 @@ where
             _provider: PhantomData,
         }
     }
+
+    /// Seed this solver with one `u64` from a caller-owned RNG.
+    ///
+    /// The solver owns the resulting stream. See [`crate::core::rng`] for reproducibility details.
+    #[cfg(feature = "rand-core")]
+    pub fn from_rng(rng: &mut (impl rand_core::Rng + ?Sized)) -> Self {
+        Self::new(Some(rng.next_u64()))
+    }
 }
 
 impl<T, B> Default for SimulatedAnnealing<T, B>
