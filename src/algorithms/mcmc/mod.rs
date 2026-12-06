@@ -8,6 +8,8 @@
 //! [SampleStream] to process completed sweeps as they arrive.
 //! [`SamplingPlan`] sets the run length and the schedule for both retained and
 //! streamed draws. A configured plan takes precedence over the default sweep limit.
+//! With the `parallel` feature, `ParallelEnsemble` can evaluate each active group
+//! on a caller-owned Rayon pool.
 //!
 //! You provide the [log density](crate::traits::LogDensity) in external coordinates, which
 //! are also the coordinates of the returned draws. If you use a parameter transform, the
@@ -29,9 +31,9 @@
 //! and gradient in sampling coordinates. It shares the sampling plan and
 //! retention controls with the ensemble solvers.
 
-use crate::core::{LinearAlgebra, RandomScalar, Vector};
+use crate::core::{EvalCounts, LinearAlgebra, RandomScalar, Vector};
 use crate::error::{GaneshError, GaneshResult};
-use crate::traits::{Algorithm, Terminator};
+use crate::traits::{Algorithm, LogDensity, StopReason, Terminator};
 use fastrand::Rng;
 use nalgebra::DVector;
 use parking_lot::Mutex;
@@ -132,6 +134,11 @@ pub use ess::{ESSConfig, ESSInit, ESSMove, ESS};
 pub mod hmc;
 pub use hmc::{HMCConfig, HMC};
 
+#[cfg(feature = "parallel")]
+mod parallel;
+#[cfg(feature = "parallel")]
+pub use parallel::ParallelEnsemble;
+
 pub use crate::core::mcmc_diagnostics::integrated_autocorrelation_times;
 
 pub(crate) fn validate_move_weight<T: RandomScalar>(weight: T) -> GaneshResult<()> {
@@ -209,6 +216,83 @@ fn ensemble_groups(
             .collect();
         (order[start..end].to_vec(), complement)
     })
+}
+
+struct WalkerUpdate<T: RandomScalar, B: LinearAlgebra<T>> {
+    index: usize,
+    position: Vector<T, B>,
+    density: T,
+}
+
+struct ActiveGroup<'a, T: RandomScalar, B: LinearAlgebra<T>> {
+    active: Vec<usize>,
+    complement: Vec<usize>,
+    walkers: &'a mut [Vector<T, B>],
+    densities: &'a mut [T],
+}
+
+impl<T: RandomScalar, B: LinearAlgebra<T>> ActiveGroup<'_, T, B> {
+    fn replace(&mut self, update: WalkerUpdate<T, B>) -> WalkerUpdate<T, B> {
+        let index = update.index;
+        let position = std::mem::replace(&mut self.walkers[index], update.position);
+        let density = std::mem::replace(&mut self.densities[index], update.density);
+        WalkerUpdate {
+            index,
+            position,
+            density,
+        }
+    }
+}
+
+enum ProposalFailure<E> {
+    Callback(E),
+    Budget(usize),
+    InvalidDensity,
+    SliceShrinkLimit,
+}
+
+impl<E> ProposalFailure<E> {
+    fn stop(self, status: &mut crate::traits::StatusMessage) -> Result<(), E> {
+        match self {
+            Self::Callback(error) => return Err(error),
+            Self::Budget(limit) => status.stop_at_evaluation_limit(limit),
+            Self::InvalidDensity => {
+                status
+                    .fail_with_message("proposed log density must be finite or negative infinity");
+                status.set_stop_reason(StopReason::NumericalFailure);
+            }
+            Self::SliceShrinkLimit => {
+                status.fail_with_message("ESS slice shrink limit reached");
+                status.set_stop_reason(StopReason::SliceShrinkLimit);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn evaluate_proposal<T, B, U, E>(
+    problem: &impl LogDensity<T, B, U, E>,
+    point: &Vector<T, B>,
+    args: &U,
+    evals: &mut EvalCounts,
+) -> Result<T, ProposalFailure<E>>
+where
+    T: RandomScalar,
+    B: LinearAlgebra<T>,
+{
+    match problem.log_density(point, args) {
+        Ok(density) => {
+            evals.record_f();
+            if density.is_finite() || density == -T::infinity() {
+                Ok(density)
+            } else {
+                Err(ProposalFailure::InvalidDensity)
+            }
+        }
+        Err(error) => Err(problem
+            .exhausted_log_density_limit(&error)
+            .map_or_else(|| ProposalFailure::Callback(error), ProposalFailure::Budget)),
+    }
 }
 
 fn centered_walkers<T: RandomScalar, B: LinearAlgebra<T>>(

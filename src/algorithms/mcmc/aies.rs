@@ -1,8 +1,9 @@
 //! Scalar- and linear-algebra-generic affine-invariant ensemble sampling.
 
 use super::{
-    centered_walkers, ensemble_groups, plan::DefaultSamplingLimit, validate_move_weight,
-    ChainStorageMode, MoveMixture, ProposalCounts, SampleStream, SamplingPlan, SamplingProgress,
+    centered_walkers, ensemble_groups, evaluate_proposal, plan::DefaultSamplingLimit,
+    validate_move_weight, ActiveGroup, ChainStorageMode, MoveMixture, ProposalCounts,
+    ProposalFailure, SampleStream, SamplingPlan, SamplingProgress, WalkerUpdate,
 };
 use crate::core::{
     utils::sample_standard_normal, Callbacks, EvalCounts, LinearAlgebra, MCMCSummary,
@@ -324,35 +325,6 @@ where
         }
         ControlFlow::Continue(())
     }
-
-    pub(super) fn evaluate_proposal<U, E>(
-        &mut self,
-        problem: &impl LogDensity<T, B, U, E>,
-        point: &Vector<T, B>,
-        args: &U,
-    ) -> Result<Option<T>, E> {
-        match problem.log_density(point, args) {
-            Ok(density) => {
-                self.evals.record_f();
-                if density.is_finite() || density == -T::infinity() {
-                    Ok(Some(density))
-                } else {
-                    self.message.fail_with_message(
-                        "proposed log density must be finite or negative infinity",
-                    );
-                    self.message.set_stop_reason(StopReason::NumericalFailure);
-                    Ok(None)
-                }
-            }
-            Err(error) => {
-                let Some(limit) = problem.exhausted_log_density_limit(&error) else {
-                    return Err(error);
-                };
-                self.message.stop_at_evaluation_limit(limit);
-                Ok(None)
-            }
-        }
-    }
 }
 
 /// Proposal move used by linear-algebra-generic AIES.
@@ -615,6 +587,13 @@ pub struct AIES<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     _provider: PhantomData<(T, B)>,
 }
 
+struct AiesTrial<T: RandomScalar, B: LinearAlgebra<T>> {
+    index: usize,
+    position: Vector<T, B>,
+    jacobian: T,
+    log_uniform: T,
+}
+
 impl<T, B> AIES<T, B>
 where
     T: RandomScalar,
@@ -639,6 +618,128 @@ where
     fn stretch(scale: T, rng: &mut Rng) -> T {
         let root = T::one() + (scale - T::one()) * T::random_unit(rng);
         root * root / scale
+    }
+
+    fn trial(
+        group: &ActiveGroup<'_, T, B>,
+        index: usize,
+        selected_move: AIESMove<T>,
+        deviations: &[Vector<T, B>],
+        rng: &mut Rng,
+    ) -> AiesTrial<T, B> {
+        let walker = &group.walkers[index];
+        let dimension = walker.len();
+        let (position, jacobian) = match selected_move {
+            AIESMove::Stretch { scale } => {
+                let partner =
+                    &group.walkers[group.complement[rng.usize(0..group.complement.len())]];
+                let z = Self::stretch(scale, rng);
+                (
+                    partner.add_scaled(&walker.sub(partner), z),
+                    T::literal(dimension.saturating_sub(1) as f64) * z.ln(),
+                )
+            }
+            AIESMove::Walk => {
+                let displacement = deviations
+                    .iter()
+                    .fold(Vector::zeros(dimension), |sum, deviation| {
+                        sum.add_scaled(deviation, sample_standard_normal(rng))
+                    });
+                (walker.add(&displacement), T::zero())
+            }
+        };
+        AiesTrial {
+            index,
+            position,
+            jacobian,
+            log_uniform: super::positive_uniform::<T>(rng).ln(),
+        }
+    }
+
+    fn accept_trial(
+        group: &mut ActiveGroup<'_, T, B>,
+        trial: AiesTrial<T, B>,
+        density: T,
+        previous: &mut Vec<WalkerUpdate<T, B>>,
+    ) {
+        if trial.log_uniform < trial.jacobian + density - group.densities[trial.index] {
+            previous.push(group.replace(WalkerUpdate {
+                index: trial.index,
+                position: trial.position,
+                density,
+            }));
+        }
+    }
+
+    fn sweep<E>(
+        &mut self,
+        status: &mut EnsembleStatus<T, B>,
+        config: &AIESConfig<T, B>,
+        mut update_group: impl FnMut(
+            &mut ActiveGroup<'_, T, B>,
+            AIESMove<T>,
+            &[Vector<T, B>],
+            &mut Rng,
+            &mut EvalCounts,
+            &mut Vec<WalkerUpdate<T, B>>,
+        ) -> Result<(), ProposalFailure<E>>,
+    ) -> Result<(), E> {
+        let mut rng = self.rng.clone();
+        let selected_move = config.moves.as_ref().map_or(
+            AIESMove::Stretch {
+                scale: config.stretch_scale,
+            },
+            |moves| moves.draw(&mut rng),
+        );
+        let (minimum_complement, message) = match selected_move {
+            AIESMove::Stretch { .. } => (1, "Stretch Move"),
+            AIESMove::Walk => (2, "Walk Move"),
+        };
+        let mut previous = Vec::with_capacity(status.walkers.len());
+        for (active, complement) in
+            ensemble_groups(status.walkers.len(), minimum_complement, &mut rng)
+        {
+            let deviations = if matches!(selected_move, AIESMove::Walk) {
+                centered_walkers(&status.walkers, &complement)
+            } else {
+                Vec::new()
+            };
+            let mut group = ActiveGroup {
+                active,
+                complement,
+                walkers: &mut status.walkers,
+                densities: &mut status.log_density,
+            };
+            if let Err(error) = update_group(
+                &mut group,
+                selected_move,
+                &deviations,
+                &mut rng,
+                &mut status.evals,
+                &mut previous,
+            ) {
+                for WalkerUpdate {
+                    index,
+                    position,
+                    density,
+                } in previous
+                {
+                    status.walkers[index] = position;
+                    status.log_density[index] = density;
+                }
+                return error.stop(&mut status.message);
+            }
+        }
+        self.rng = rng;
+        for counts in &mut status.proposals {
+            counts.record(1, 0);
+        }
+        for update in previous {
+            status.proposals[update.index].record(0, 1);
+        }
+        status.message.step_with_message(message);
+        status.finish_sweep(config.transform.as_deref(), config.sample_stream.as_ref());
+        Ok(())
     }
 }
 
@@ -707,78 +808,18 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let dimension = status.walkers[0].len();
-        let mut rng = self.rng.clone();
-        let selected_move = config.moves.as_ref().map_or(
-            AIESMove::Stretch {
-                scale: config.stretch_scale,
-            },
-            |moves| moves.draw(&mut rng),
-        );
-        let (minimum_complement, message) = match selected_move {
-            AIESMove::Stretch { .. } => (1, "Stretch Move"),
-            AIESMove::Walk => (2, "Walk Move"),
-        };
-        // Keep the old positions of accepted moves so an interrupted sweep can roll back.
-        let mut previous = Vec::with_capacity(status.walkers.len());
-        for (active, complement) in
-            ensemble_groups(status.walkers.len(), minimum_complement, &mut rng)
-        {
-            let deviations: Vec<_> = if matches!(selected_move, AIESMove::Walk) {
-                centered_walkers(&status.walkers, &complement)
-            } else {
-                Vec::new()
-            };
-            for walker_index in active {
-                let walker = &status.walkers[walker_index];
-                let (proposal, jacobian) = match selected_move {
-                    AIESMove::Stretch { scale } => {
-                        let partner = &status.walkers[complement[rng.usize(0..complement.len())]];
-                        let z = Self::stretch(scale, &mut rng);
-                        (
-                            partner.add_scaled(&walker.sub(partner), z),
-                            T::literal(dimension.saturating_sub(1) as f64) * z.ln(),
-                        )
-                    }
-                    AIESMove::Walk => {
-                        let displacement =
-                            deviations
-                                .iter()
-                                .fold(Vector::zeros(dimension), |sum, deviation| {
-                                    sum.add_scaled(deviation, sample_standard_normal(&mut rng))
-                                });
-                        (walker.add(&displacement), T::zero())
-                    }
-                };
-                let result = status.evaluate_proposal(&transformed, &proposal, args);
-                let Ok(Some(proposal_log_density)) = result else {
-                    for (index, walker, density) in previous {
-                        status.walkers[index] = walker;
-                        status.log_density[index] = density;
-                    }
-                    return result.map(|_| ());
-                };
-                let log_acceptance =
-                    jacobian + proposal_log_density - status.log_density[walker_index];
-                let log_uniform = super::positive_uniform::<T>(&mut rng).ln();
-                if log_uniform < log_acceptance {
-                    let walker = std::mem::replace(&mut status.walkers[walker_index], proposal);
-                    let density = status.log_density[walker_index];
-                    status.log_density[walker_index] = proposal_log_density;
-                    previous.push((walker_index, walker, density));
+        self.sweep(
+            status,
+            config,
+            |group, movement, deviations, rng, evals, previous| {
+                for offset in 0..group.active.len() {
+                    let trial = Self::trial(group, group.active[offset], movement, deviations, rng);
+                    let density = evaluate_proposal(&transformed, &trial.position, args, evals)?;
+                    Self::accept_trial(group, trial, density, previous);
                 }
-            }
-        }
-        self.rng = rng;
-        for counts in &mut status.proposals {
-            counts.record(1, 0);
-        }
-        for (index, _, _) in previous {
-            status.proposals[index].record(0, 1);
-        }
-        status.message.step_with_message(message);
-        status.finish_sweep(config.transform.as_deref(), config.sample_stream.as_ref());
-        Ok(())
+                Ok(())
+            },
+        )
     }
 
     fn check_termination(
@@ -805,6 +846,52 @@ where
 
     fn default_callbacks() -> Callbacks<Self, P, EnsembleStatus<T, B>, U, E, Self::Config> {
         Callbacks::empty().with_terminator(DefaultSamplingLimit::default())
+    }
+}
+
+#[cfg(feature = "parallel")]
+impl<T, B, P, U, E> super::parallel::ParallelSweep<P, EnsembleStatus<T, B>, U, E> for AIES<T, B>
+where
+    T: RandomScalar,
+    B: LinearAlgebra<T>,
+    P: LogDensity<T, B, U, E> + Sync,
+    U: Sync,
+    E: Send,
+{
+    fn step_parallel(
+        &mut self,
+        problem: &P,
+        status: &mut EnsembleStatus<T, B>,
+        args: &U,
+        config: &Self::Config,
+        pool: &rayon::ThreadPool,
+    ) -> Result<(), E> {
+        let transformed = TransformedProblem::new(problem, config.transform.as_deref());
+        self.sweep(
+            status,
+            config,
+            |group, movement, deviations, rng, evals, previous| {
+                let trials = group
+                    .active
+                    .iter()
+                    .map(|&index| Self::trial(group, index, movement, deviations, rng))
+                    .collect();
+                let evaluated = super::parallel::evaluate_group(
+                    pool,
+                    trials,
+                    evals,
+                    |trial: AiesTrial<T, B>, counts| {
+                        let density =
+                            evaluate_proposal(&transformed, &trial.position, args, counts)?;
+                        Ok((trial, density))
+                    },
+                )?;
+                for (trial, density) in evaluated {
+                    Self::accept_trial(group, trial, density, previous);
+                }
+                Ok(())
+            },
+        )
     }
 }
 
