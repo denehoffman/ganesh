@@ -44,7 +44,7 @@
 * A simple interface that lets new users get started quickly.
 * A pure Rust implementation of the [`L-BFGS-B`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/lbfgsb/struct.LBFGSB.html) algorithm.
 * Scalar- and linear-algebra-generic Rust APIs with `f64`/nalgebra defaults, native `f32`, and optional
-  ndarray support.
+  faer and ndarray backends.
 * Composable scaling, bounds, and periodic parameter transforms with first- and second-order
   derivative propagation.
 
@@ -52,6 +52,10 @@ Rust precision is selected through type parameters, so `f32` and `f64` can coexi
 switching. The default build remains Python-free. Downstream extension crates can enable the
 optional `python` feature to reuse typed PyO3 configuration, initialization, callback, transform,
 and result objects without Ganesh publishing a Python package of its own.
+
+The `backend-faer` feature adds `FaerProvider` with native faer storage and dense kernels.
+For example, `LBFGSB::<f64, FaerProvider>::default()` selects faer for a fit. The provider
+supports both `f32` and `f64` and uses pure Rust kernels.
 
 The `backend-ndarray` feature deliberately does not choose an `ndarray-linalg` LAPACK source.
 Applications using it should depend on `ndarray-linalg` directly and enable exactly one of its

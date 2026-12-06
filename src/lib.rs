@@ -14,7 +14,7 @@
 //! * Traits which make developing future algorithms simple and consistent.
 //! * A simple interface that lets new users get started quickly.
 //! * A pure Rust implementation of [`L-BFGS-B`](crate::algorithms::gradient::LBFGSB).
-//! * `f64`/nalgebra defaults with native `f32`, optional ndarray, and downstream-extensible scalar
+//! * `f64`/nalgebra defaults with native `f32`, optional faer and ndarray, and downstream-extensible scalar
 //!   and linear algebra traits.
 //! * Composable scaling, bounds, and periodic transforms with derivative propagation.
 //!
@@ -23,6 +23,10 @@
 //! result types for downstream extension modules without turning this crate into a Python package.
 //! The optional `certified` feature adds finite-box global minimization with interval enclosures
 //! in `algorithms::global`.
+//!
+//! The `backend-faer` feature adds `FaerProvider`. You can select it by passing the provider
+//! as the second type argument to a generic solver, such as `LBFGSB::<f64, FaerProvider>`.
+//! It uses native faer storage and pure Rust kernels.
 //!
 //! The `backend-ndarray` feature deliberately does not choose an `ndarray-linalg` LAPACK source.
 //! Applications using it should depend on `ndarray-linalg` directly and enable exactly one of its
@@ -286,6 +290,8 @@ pub type Float = f64;
 pub use nalgebra;
 pub use nalgebra::{DMatrix, DVector};
 
+#[cfg(feature = "backend-faer")]
+pub use core::FaerProvider;
 #[cfg(feature = "backend-ndarray")]
 pub use core::NdArrayProvider;
 /// Re-export crate-owned scalar and linear algebra traits for generic optimizer APIs.

@@ -266,3 +266,10 @@ fn fits_with_ndarray_in_both_precisions() {
     check_generic_fit::<f64, ganesh::NdArrayProvider>();
     check_generic_fit::<f32, ganesh::NdArrayProvider>();
 }
+
+#[cfg(feature = "backend-faer")]
+#[test]
+fn fits_with_faer_in_both_precisions() {
+    check_generic_fit::<f64, ganesh::FaerProvider>();
+    check_generic_fit::<f32, ganesh::FaerProvider>();
+}

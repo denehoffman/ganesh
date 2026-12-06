@@ -140,6 +140,45 @@ fn disk_resume_replays_every_objective_probe() {
 }
 
 #[test]
+fn disk_checkpoint_configuration_keeps_provider_names_stable() {
+    let config = LBFGSBConfig::<f64>::default();
+    let configuration = LBFGSBCheckpoint::<f64, NalgebraProvider>::configuration(&config);
+    let encoded = serde_json::to_value(configuration).unwrap();
+    assert_eq!(
+        encoded[0],
+        concat!(
+            "(f64, ganesh::core::linalg::NalgebraProvider, ",
+            "ganesh::algorithms::line_search::strong_wolfe::StrongWolfeLineSearch)"
+        )
+    );
+
+    #[cfg(feature = "backend-ndarray")]
+    {
+        use ganesh::NdArrayProvider;
+        let config = NelderMeadConfig::<f32, NdArrayProvider>::default();
+        let configuration = NelderMeadCheckpoint::<f32, NdArrayProvider>::configuration(&config);
+        let encoded = serde_json::to_value(configuration).unwrap();
+        assert_eq!(encoded[0], "(f32, ganesh::core::linalg::NdArrayProvider)");
+
+        let config = LBFGSBConfig::<
+            f32,
+            StrongWolfeLineSearch<f32, NdArrayProvider>,
+            NdArrayProvider,
+        >::default();
+        let configuration = LBFGSBCheckpoint::<f32, NdArrayProvider>::configuration(&config);
+        let encoded = serde_json::to_value(configuration).unwrap();
+        assert_eq!(
+            encoded[0],
+            concat!(
+                "(f32, ganesh::core::linalg::NdArrayProvider, ",
+                "ganesh::algorithms::line_search::strong_wolfe::StrongWolfeLineSearch<",
+                "f32, ganesh::core::linalg::NdArrayProvider>)"
+            )
+        );
+    }
+}
+
+#[test]
 fn file_rejects_wrong_run_settings_mapping_and_schema() {
     type Saved = LBFGSBCheckpoint<f64, NalgebraProvider>;
     let directory = Scratch::new();
@@ -265,14 +304,15 @@ fn a_failed_save_leaves_the_previous_checkpoint_available() {
     );
 }
 
-#[cfg(feature = "backend-ndarray")]
-#[test]
-fn ndarray_f32_checkpoint_replays_with_native_storage() {
-    use ganesh::NdArrayProvider;
-
-    type Solver = LBFGSB<f32, NdArrayProvider>;
+#[cfg(any(feature = "backend-ndarray", feature = "backend-faer"))]
+fn check_f32_checkpoint_replay<B>(model_id: &str)
+where
+    B: ganesh::LinearSolve<f32> + ganesh::SymmetricEigen<f32>,
+    B::VectorStorage: Serialize + serde::de::DeserializeOwned,
+    B::MatrixStorage: Serialize + serde::de::DeserializeOwned,
+{
     let directory = Scratch::new();
-    let file = CheckpointFile::new(directory.0.join("fit.cbor"), "rosenbrock:f32:ndarray");
+    let file = CheckpointFile::new(directory.0.join("fit.cbor"), model_id);
     let problem = Rosenbrock { n: 2 };
     let start = [-1.2_f32, 1.0];
     let config = || {
@@ -280,7 +320,7 @@ fn ndarray_f32_checkpoint_replays_with_native_storage() {
             .with_bounds([(-2.0_f32, 2.0); 2])
             .unwrap()
     };
-    let expected = Solver::default()
+    let expected = LBFGSB::<f32, B>::default()
         .process(
             &problem,
             &(),
@@ -291,7 +331,7 @@ fn ndarray_f32_checkpoint_replays_with_native_storage() {
         .unwrap();
     let signal = AtomicCheckpointSignal::new();
     signal.abort();
-    let paused = Solver::default()
+    let paused = LBFGSB::<f32, B>::default()
         .process(
             &problem,
             &(),
@@ -301,10 +341,8 @@ fn ndarray_f32_checkpoint_replays_with_native_storage() {
         )
         .unwrap();
     assert_eq!(paused.message.stop_reason(), Some(StopReason::Checkpoint));
-    let saved = file
-        .load::<LBFGSBCheckpoint<f32, NdArrayProvider>, _>(&config())
-        .unwrap();
-    let resumed = Solver::default()
+    let saved = file.load::<LBFGSBCheckpoint<f32, B>, _>(&config()).unwrap();
+    let resumed = LBFGSB::<f32, B>::default()
         .process_from_checkpoint(
             &problem,
             &(),
@@ -318,6 +356,18 @@ fn ndarray_f32_checkpoint_replays_with_native_storage() {
         (resumed.x, resumed.fx, resumed.evals),
         (expected.x, expected.fx, expected.evals)
     );
+}
+
+#[cfg(feature = "backend-ndarray")]
+#[test]
+fn ndarray_f32_checkpoint_replays_with_native_storage() {
+    check_f32_checkpoint_replay::<ganesh::NdArrayProvider>("rosenbrock:f32:ndarray");
+}
+
+#[cfg(feature = "backend-faer")]
+#[test]
+fn faer_f32_checkpoint_replays_with_native_storage() {
+    check_f32_checkpoint_replay::<ganesh::FaerProvider>("rosenbrock:f32:faer");
 }
 
 #[test]

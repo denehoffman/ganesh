@@ -81,6 +81,7 @@ rust_workflow = Workflow(
                 SetupRust(components=['clippy']),
                 script('cargo clippy', name='Clippy'),
                 script('cargo test', name='Test'),
+                script('cargo test --locked --features backend-faer', name='Test (faer)'),
                 script('cargo test --features python', name='Test (python)'),
                 script(
                     'sudo apt-get update',

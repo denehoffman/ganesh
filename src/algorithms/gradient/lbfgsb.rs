@@ -2,6 +2,7 @@
 
 use crate::algorithms::gradient::GradientStatus;
 use crate::algorithms::line_search::StrongWolfeLineSearch;
+use crate::core::checkpoints::checkpoint_type_name;
 use crate::core::{
     Callbacks, DiskCheckpoint, LinearAlgebra, LinearSolve, LuSolver, Matrix, MinimizationSummary,
     NalgebraProvider, RealScalar, SymmetricEigen, Vector,
@@ -16,7 +17,7 @@ use crate::traits::{
     TransformedProblem,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{any::type_name, marker::PhantomData, ops::ControlFlow, sync::Arc};
+use std::{marker::PhantomData, ops::ControlFlow, sync::Arc};
 
 /// Yields positive breakpoints in stable order, deferring the heap until a second
 /// breakpoint is requested. The first interval needs only a minimum scan.
@@ -319,7 +320,7 @@ where
 
     fn configuration(config: &LBFGSBConfig<T, L, B>) -> impl Serialize {
         (
-            type_name::<(T, B, L)>(),
+            checkpoint_type_name::<(T, B, L)>(),
             config.history_size,
             config.max_step,
             config.error_mode,

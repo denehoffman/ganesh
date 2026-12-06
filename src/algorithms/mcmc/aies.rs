@@ -777,9 +777,8 @@ mod tests {
         assert_eq!(sampler.rng, initial_rng);
     }
 
-    #[test]
-    fn aies_retains_provider_native_f32_chain() {
-        let init: Vec<Vector<f32>> = (0..8)
+    fn check_provider_native_f32_chain<B: LinearAlgebra<f32>>() {
+        let init: Vec<Vector<f32, B>> = (0..8)
             .map(|index| {
                 Vector::from_vec(vec![
                     0.25_f32.mul_add(index as f32, -1.0),
@@ -787,18 +786,25 @@ mod tests {
                 ])
             })
             .collect();
-        let mut sampler = AIES::<f32>::new(Some(23));
+        let mut sampler = AIES::<f32, B>::new(Some(23));
         let result = sampler
             .process(
                 &StandardNormal,
                 &(),
                 AIESInit::new(init).unwrap(),
-                AIESConfig::<f32>::default(),
+                AIESConfig::<f32, B>::default(),
                 Callbacks::empty().with_terminator(MaxSteps(100)),
             )
             .unwrap();
         assert_eq!(result.dimension, (8, 101, 2));
         assert_eq!(result.evals.f(), 808);
+    }
+
+    #[test]
+    fn aies_retains_provider_native_f32_chain() {
+        check_provider_native_f32_chain::<NalgebraProvider>();
+        #[cfg(feature = "backend-faer")]
+        check_provider_native_f32_chain::<crate::FaerProvider>();
     }
 
     #[test]
