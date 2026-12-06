@@ -75,7 +75,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Compare faer, nalgebra, and ndarray on dense kernels and whole Levenberg–Marquardt fits (§6.4, `ea2e107`).
 - [x] Support faer as a selectable native Rust backend in both precisions, including checkpoints, and give each provider its own module (§6.4, `ea2e107`).
 - [x] Seed stochastic solvers and fixed parallel restarts from `rand_core`, add a borrowed fastrand adapter, and document reproducibility and checkpoints (§6.5, `a0ac93b`).
-- [x] Add a runnable egobox recipe that shares a model and evaluation budget with ganesh refinement (§6.6).
+- [x] Add a runnable egobox recipe that shares a model and evaluation budget with ganesh refinement (§6.6, `8832115`).
+- [x] Add a solver selection and fitting cookbook with runnable recipes and result checks (§6.7).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -191,7 +192,7 @@ A local AIES run of 32,000 sweeps with 12 walkers in four dimensions took 20.49 
 | 4 | **`faer` backend** | 3 | 3 | Benchmark dense factorization, QR, and symmetric eigen workloads and whole solves against nalgebra and ndarray. Offer a selectable faer provider with native storage, both scalar precisions, and checkpoint support. [Experiment and results](../benches/dense_backends/README.md) · [Provider](../src/core/linalg/faer_backend.rs) |
 | 5 | **Seed and ecosystem RNG interoperability** | 3 | 3 | Seed stochastic solvers and fixed parallel restarts from one `rand_core` draw. Let downstream code borrow ganesh's fastrand stream through a rand-compatible adapter. Document reproducibility across versions, thread counts, and checkpoints. [RNG module](../src/core/rng.rs) · [Rand migration and traits](https://rust-random.github.io/book/update-0.10.html) |
 | 6 | **`egobox` Bayesian optimization recipe** | 3 | 2 | Share a model between a small expensive-evaluation Bayesian search and local ganesh refinement. Show how to budget both parts. [Runnable signal-fitting recipe](../examples/egobox/README.md) |
-| 7 | **Solver selection and fit cookbook** | 4 | 2 | One concise decision table and runnable examples for bounds, residuals, multimodality, uncertainty, scaling, rejected-domain trials, and certified enclosure objectives. Use real examples and show the stop/status fields users should check. [Existing examples](../README.md#examples) |
+| 7 | **Solver selection and fit cookbook** | 4 | 2 | One concise decision table and runnable examples for bounds, residuals, multimodality, uncertainty, scaling, rejected-domain trials, and certified enclosure objectives. Use real examples and show the stop/status fields users should check. [Cookbook](solver-cookbook.md) |
 
 In a local release benchmark, a two-parameter Adam run capped at 1,024 steps took about
 208 µs without an observer and 216 µs with a tracing observer and no subscriber. With a

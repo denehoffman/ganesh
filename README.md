@@ -217,6 +217,9 @@ Each showcase directory also contains a `.justfile`. For example,
 `just --justfile examples/pso/.justfile show` runs the Rust code and renders the visualization with
 a standalone `uv` script whose Python dependencies are pinned inline.
 
+The [solver and fitting cookbook](docs/solver-cookbook.md) matches these examples
+to different fitting problems and explains how to read the results.
+
 ## Python Bindings for Downstream Crates
 
 The `python` feature lets downstream extension crates reuse ganesh's bindings with PyO3 0.30
