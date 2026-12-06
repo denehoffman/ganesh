@@ -6,6 +6,8 @@
 //! [limit on attempts to shrink a slice](ESSConfig::with_max_shrink_steps), and
 //! [ChainStorageMode] controls how many draws the sampler retains. You can use
 //! [SampleStream] to process completed sweeps as they arrive.
+//! [`SamplingPlan`] sets the run length and the schedule for both retained and
+//! streamed draws. A configured plan takes precedence over the default sweep limit.
 //!
 //! You provide the [log density](crate::traits::LogDensity) in external coordinates, which
 //! are also the coordinates of the returned draws. If you use a parameter transform, the
@@ -13,6 +15,8 @@
 //! [log absolute Jacobian determinant](crate::traits::Transform::log_abs_det_jacobian)
 //! for bounds, scaling, identity maps, or a chain of supported maps. In all cases, each
 //! initial walker needs finite coordinates and a finite log density in the sampling chart.
+//! You can return negative infinity for proposals outside the target's support.
+//! A NaN or positive infinity from the log density ends the run with a numerical failure.
 //!
 //! You can cap log-density calls by wrapping the density with
 //! [`EvaluationBudget::value_only`](crate::core::EvaluationBudget::value_only). If the limit
@@ -42,6 +46,7 @@ pub enum ChainStorageMode {
         window: usize,
     },
     /// Retain only periodic samples for every walker.
+    /// With a [`SamplingPlan`], the plan supplies the interval.
     Sampled {
         /// Retain every `keep_every`th sample after the initial point.
         keep_every: usize,
@@ -107,6 +112,9 @@ impl ChainStorageMode {
 
 mod stream;
 pub use stream::{SampleStream, SampleSweep};
+
+mod plan;
+pub use plan::{ProposalCounts, SamplingPlan, SamplingProgress};
 
 /// Affine-invariant ensemble sampling.
 pub mod aies;
@@ -317,14 +325,21 @@ where
         {
             return ControlFlow::Continue(());
         }
-        let stride = match status.chain_storage {
+        let storage_stride = match status.chain_storage {
             ChainStorageMode::Disabled | ChainStorageMode::Sampled { keep_every: 0, .. } => {
                 return ControlFlow::Continue(());
             }
             ChainStorageMode::Sampled { keep_every, .. } => keep_every,
             ChainStorageMode::Full | ChainStorageMode::Rolling { .. } => 1,
         };
-        let draw = sweeps / stride;
+        let stride = status
+            .sampling_plan
+            .map_or(storage_stride, |plan| plan.stride().get());
+        let draw = status
+            .retained_steps
+            .back()
+            .copied()
+            .unwrap_or(sweeps / stride);
         if self.last_checked_draw == Some(draw) {
             return ControlFlow::Continue(());
         }

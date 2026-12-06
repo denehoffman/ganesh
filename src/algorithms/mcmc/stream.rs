@@ -1,5 +1,6 @@
 //! Borrowed output from completed ensemble sweeps.
 
+use super::plan::{selects_sweep, SamplingPlan};
 use crate::{
     error::{GaneshError, GaneshResult},
     LinearAlgebra, NalgebraProvider, RealScalar, Vector,
@@ -28,6 +29,7 @@ type Sink<T, B> = dyn FnMut(SampleSweep<'_, T, B>) -> GaneshResult<()> + Send;
 /// the callback receives every completed sweep. With warmup and a stride, it receives
 /// sweep `warmup + 1` and then every `stride` sweeps. Initialization and interrupted
 /// sweeps are omitted. The callback may borrow positions while it runs.
+/// A configured [`SamplingPlan`] supplies the stream's warmup and stride.
 ///
 /// If the callback returns an error, the sampler stops with
 /// [`StopReason::SampleOutputFailure`](crate::traits::StopReason::SampleOutputFailure).
@@ -106,15 +108,23 @@ impl<T: RealScalar, B: LinearAlgebra<T>> SampleStream<T, B> {
         Ok(self)
     }
 
-    pub(super) const fn includes(&self, step: usize) -> bool {
-        step > self.warmup && (step - self.warmup - 1).is_multiple_of(self.stride.get())
+    pub(super) fn includes(&self, step: usize, plan: Option<SamplingPlan>) -> bool {
+        plan.map_or_else(
+            || selects_sweep(step, self.warmup, self.stride),
+            |plan| plan.includes(step),
+        )
     }
 
-    pub(super) fn emit(&self, step: usize, walkers: &[Vector<T, B>]) -> GaneshResult<()> {
+    pub(super) fn emit(
+        &self,
+        step: usize,
+        plan: Option<SamplingPlan>,
+        walkers: &[Vector<T, B>],
+    ) -> GaneshResult<()> {
         (self.sink.lock())(SampleSweep {
             step,
-            warmup: self.warmup,
-            stride: self.stride,
+            warmup: plan.map_or(self.warmup, SamplingPlan::warmup),
+            stride: plan.map_or(self.stride, SamplingPlan::stride),
             walkers,
         })
     }

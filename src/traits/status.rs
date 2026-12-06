@@ -71,6 +71,8 @@ pub enum StopReason {
     TemperatureLimit,
     /// The slice sampler exhausted its proposal shrink attempts.
     SliceShrinkLimit,
+    /// An ensemble sampler completed its configured warmup and draw sweeps.
+    SamplingComplete,
     /// A completed sampling sweep could not be written to the sample sink.
     SampleOutputFailure,
     /// A required evaluation would have exceeded the evaluation budget.
@@ -95,6 +97,7 @@ impl StopReason {
             Self::Callback => "callback",
             Self::TemperatureLimit => "temperature_limit",
             Self::SliceShrinkLimit => "slice_shrink_limit",
+            Self::SamplingComplete => "sampling_complete",
             Self::SampleOutputFailure => "sample_output_failure",
             Self::EvaluationLimit => "evaluation_limit",
             Self::SearchExhausted => "search_exhausted",

@@ -1,4 +1,5 @@
 use crate::{
+    algorithms::mcmc::SamplingProgress,
     core::{
         mcmc_diagnostics::diagnostics_from_chain, EvalCounts, LinearAlgebra, MCMCDiagnostics,
         Matrix, NalgebraProvider, RealScalar, Vector,
@@ -429,6 +430,8 @@ pub struct MCMCSummary<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvid
     pub evals: EvalCounts,
     /// `(walkers, retained steps, variables)`.
     pub dimension: (usize, usize, usize),
+    /// Completed warmup and draw sweeps, retained sweep numbers, and proposal counts.
+    pub sampling: SamplingProgress,
 }
 
 impl<T, B> Default for MCMCSummary<T, B>
@@ -443,6 +446,7 @@ where
             chain: Vec::new(),
             evals: EvalCounts::default(),
             dimension: (0, 0, 0),
+            sampling: SamplingProgress::default(),
         }
     }
 }
@@ -537,7 +541,10 @@ where
         self.get_chain(burn, thin).into_iter().flatten().collect()
     }
 
-    /// Compute diagnostics through the crate's stable f64 reporting boundary.
+    /// Compute diagnostics from the selected retained draws.
+    ///
+    /// The acceptance rates here are inferred from changes between retained
+    /// positions. The sampler's exact proposal counts are in `sampling.proposals`.
     pub fn diagnostics(&self, burn: Option<usize>, thin: Option<usize>) -> MCMCDiagnostics {
         let chain = self
             .get_chain(burn, thin)
