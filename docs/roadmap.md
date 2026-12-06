@@ -70,7 +70,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Stream completed AIES and ESS sweeps with optional warmup, stride, and bounded or disabled in-memory retention (§5.5, `5abb1c4`).
 - [x] Save versioned disk checkpoints and replay L-BFGS-B and Nelder–Mead across processes (§5.6, `6a60927`).
 - [x] Add a runnable `num-dual` recipe with fused point derivatives and a maryada interval evaluation of the same model (§6.1, `13f4412`).
-- [x] Build and install a downstream Python wheel in CI to verify config validation, callback exceptions, stop reports, and generated stubs (§6.2).
+- [x] Build and install a downstream Python wheel in CI to verify config validation, callback exceptions, stop reports, and generated stubs (§6.2, `12d0696`).
+- [x] Add an optional structured tracing observer with run IDs, sampled progress, and typed stop reasons (§6.3).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -182,11 +183,16 @@ A local AIES run of 32,000 sweeps with 12 walkers in four dimensions took 20.49 
 | ---: | --- | ---: | ---: | --- |
 | 1 | **`num-dual` autodiff recipe** | 4 | 2 | Write one generic model and supply derivatives through existing fused hooks. Include an analytic/finite-difference check and a note on the supported nalgebra versions. Demonstrate point autodiff and maryada interval autodiff as two evaluation modes for the same mathematical model where its operations support both. [Runnable example](../examples/autodiff.rs) · [num-dual](https://crates.io/crates/num-dual/0.16.0) |
 | 2 | **Downstream Python compatibility fixture** | 4 | 2 | Build a tiny real PyO3 extension in CI. Verify config validation, user exception identity, typed stop reports, and `maturin` stub generation. Point downstream users to an example they can copy. [Runnable fixture](../tests/downstream_python/README.md) · [PyO3](https://pyo3.rs/) |
-| 3 | **Structured `tracing` observer** | 4 | 2 | Emit borrowed status, run/phase identifiers, and termination events. Keep tracing optional and benchmark with no subscriber and sample-only logging. [tracing](https://docs.rs/tracing/latest/tracing/) |
+| 3 | **Structured `tracing` observer** | 4 | 2 | Emit borrowed status, run/phase identifiers, and termination events. Keep tracing optional and benchmark with no subscriber and sampled progress logging. [Observer](../src/core/callbacks/tracing_observer.rs) · [Benchmark](../benches/tracing_observer.rs) |
 | 4 | **`faer` backend experiment** | 3 | 3 | Benchmark medium and large dense factorization, QR, and symmetric eigen workloads against nalgebra and ndarray. Compare whole solves as well as factorization and memory. Add a maintained backend if gains justify the additional provider. [faer](https://docs.rs/faer/latest/faer/) |
 | 5 | **Seed and ecosystem RNG interoperability** | 3 | 3 | Clarify reproducibility across versions and threads. Offer optional adapters for caller-supplied `rand_core` generators where practical. Keep current seeded fast paths and define checkpoint implications before changing defaults. [Rand migration and traits](https://rust-random.github.io/book/update-0.10.html) |
 | 6 | **`egobox` Bayesian optimization recipe** | 3 | 2 | Share a model between a small expensive-evaluation Bayesian search and local ganesh refinement. Show how to budget both parts. [egobox](https://github.com/relf/egobox) |
 | 7 | **Solver selection and fit cookbook** | 4 | 2 | One concise decision table and runnable examples for bounds, residuals, multimodality, uncertainty, scaling, rejected-domain trials, and certified enclosure objectives. Use real examples and show the stop/status fields users should check. [Existing examples](../README.md#examples) |
+
+In a local release benchmark, a two-parameter Adam run capped at 1,024 steps took about
+208 µs without an observer and 216 µs with a tracing observer and no subscriber. With a
+subscriber formatting events into an I/O sink, lifecycle-only logging took 215 µs, logging
+every 32 steps took 234 µs, and logging every step took 658 µs.
 
 ## 7. Sampling and inference features
 
