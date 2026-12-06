@@ -17,8 +17,8 @@ pub use checkpoint::CheckpointableAlgorithm;
 /// Scalar- and linear-algebra-generic numerical problem traits.
 pub mod numeric_problem;
 pub use numeric_problem::{
-    GradientHessian, ScalarCostFunction as CostFunction, ScalarGradient as Gradient,
-    ScalarLogDensity as LogDensity, ValueGradientHessian,
+    DifferentiableLogDensity, GradientHessian, ScalarCostFunction as CostFunction,
+    ScalarGradient as Gradient, ScalarLogDensity as LogDensity, ValueGradientHessian,
 };
 
 /// Closure adapters for numerical objective traits.

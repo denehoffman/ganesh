@@ -78,7 +78,8 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Add a runnable egobox recipe that shares a model and evaluation budget with ganesh refinement (§6.6, `8832115`).
 - [x] Add a solver selection and fitting cookbook with runnable recipes and result checks (§6.7, `3b4a159`).
 - [x] Add rank-normalized independent-chain diagnostics with bulk and tail ESS and mean MCSE (§7.1, `30c136f`).
-- [x] Add explicit warmup and sampling plans for AIES and ESS with retained sweep indices and exact proposal counts (§7.2).
+- [x] Add explicit warmup and sampling plans for AIES and ESS with retained sweep indices and exact proposal counts (§7.2, `1382f7f`).
+- [x] Add fixed-time Hamiltonian Monte Carlo with fused gradients and shared sampling plans (§7.3).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -207,7 +208,7 @@ every 32 steps took 234 µs, and logging every step took 658 µs.
 | ---: | --- | ---: | ---: | --- |
 | 1 | **Independent-chain diagnostics** | 5 | 3 | Offer rank-normalized and folded split R-hat, bulk and tail ESS, and Monte Carlo standard errors across independent chains or carefully defined independent ensemble replicates. Treat autocorrelation within walkers and cross-chain diagnostics as distinct computations. Compare to reference outputs on constant, separated, correlated, and heavy-tailed chains. [Rust API](../src/core/mcmc_diagnostics/independent.rs) · [Vehtari et al.](https://arxiv.org/abs/1903.08008) |
 | 2 | **Explicit warmup and sampling plans** | 4 | 3 | Specify warmup, draws, retention stride, and adaptation separately. Track true proposal acceptances and step metadata independent of storage. Reserve `-∞` log density for points outside support and validate initial walkers against the declared target. [Sampling plan](../src/algorithms/mcmc/plan.rs) |
-| 3 | **HMC, then NUTS** | 4 | 5 | Start with a gradient of log density in sampling coordinates and fixed-time HMC. Add dual averaging, mass-matrix adaptation, NUTS, and divergence reports only after density transforms and reference Gaussian/funnel tests are in place. [Hoffman and Gelman](https://jmlr.org/papers/v15/hoffman14a.html) |
+| 3 | **HMC, then NUTS** | 4 | 5 | Start with a gradient of log density in sampling coordinates and fixed-time HMC. Add dual averaging, mass-matrix adaptation, NUTS, and divergence reports only after density transforms and reference Gaussian/funnel tests are in place. [Fixed-time HMC](../src/algorithms/mcmc/hmc.rs) · [Hoffman and Gelman](https://jmlr.org/papers/v15/hoffman14a.html) |
 | 4 | **Parallel ensemble updates** | 4 | 4 | With a validated active/passive transition in place, parallelize only updates within an active set. Keep proposals based solely on read-only passive state and manage per-walker RNG consumption and variable ESS evaluation costs. [Ensemble slice sampling](https://link.springer.com/article/10.1007/s11222-021-10038-2) |
 
 ## 8. Fixes and validation gaps

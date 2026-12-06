@@ -1,4 +1,4 @@
-//! Borrowed output from completed ensemble sweeps.
+//! Borrowed output from completed sampling transitions.
 
 use super::plan::{selects_sweep, SamplingPlan};
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
 use parking_lot::Mutex;
 use std::num::NonZeroUsize;
 
-/// One completed ensemble sweep, borrowed for the duration of the output callback.
+/// One completed ensemble sweep or HMC transition, borrowed for the output callback.
 #[derive(Debug)]
 pub struct SampleSweep<'a, T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// The original sweep number, starting at one after initialization.
@@ -17,7 +17,7 @@ pub struct SampleSweep<'a, T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraPr
     pub warmup: usize,
     /// The interval in sweeps between emitted draws.
     pub stride: NonZeroUsize,
-    /// Positions in external coordinates, in walker order.
+    /// Positions in output coordinates, in walker order. HMC supplies one position.
     pub walkers: &'a [Vector<T, B>],
 }
 
