@@ -19,6 +19,7 @@ pub use faer_backend::{FaerMatrixStorage, FaerProvider, FaerVectorStorage};
 pub use nalgebra_backend::NalgebraProvider;
 #[cfg(feature = "backend-ndarray")]
 pub use ndarray_backend::NdArrayProvider;
+pub(crate) use qr::PivotedQr;
 pub use qr::QrLeastSquares;
 
 /// Linear algebra provider and operation surface for dense vector and matrix storage.

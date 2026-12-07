@@ -13,6 +13,14 @@ pub enum GaneshError<E = Infallible> {
     /// Variant for numerical failures such as singular solves or invalid covariance factorizations
     #[error("Numerical error: {0}")]
     NumericalError(String),
+    /// The linear part of a separable least-squares model is rank deficient.
+    #[error("The linear model has rank {rank} for {columns} coefficients")]
+    RankDeficientLinearModel {
+        /// Numerical rank of the scaled basis.
+        rank: usize,
+        /// Number of linear coefficients.
+        columns: usize,
+    },
     /// Failure specific to bounded finite differences.
     #[error(transparent)]
     FiniteDifference(#[from] FiniteDifferenceError),
@@ -52,6 +60,9 @@ impl GaneshError {
         match self {
             Self::ConfigError(message) => GaneshError::ConfigError(message),
             Self::NumericalError(message) => GaneshError::NumericalError(message),
+            Self::RankDeficientLinearModel { rank, columns } => {
+                GaneshError::RankDeficientLinearModel { rank, columns }
+            }
             Self::FiniteDifference(error) => GaneshError::FiniteDifference(error),
             Self::EvaluationLimit { limit } => GaneshError::EvaluationLimit { limit },
             Self::Evaluation(error) => match error {},
