@@ -29,6 +29,12 @@ where
     pub best_fx: T,
 }
 
+struct ParticleMove<T: RandomScalar, B: LinearAlgebra<T>> {
+    x: Vector<T, B>,
+    velocity: Vector<T, B>,
+    fx: T,
+}
+
 /// Neighborhood used for the social component of particle motion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SwarmTopology {
@@ -48,7 +54,8 @@ pub enum SwarmUpdateMethod {
     /// All particles use the personal/global bests from the start of the iteration.
     #[default]
     Synchronous,
-    /// Personal and global bests are updated after each particle move.
+    /// Move particles in index order and use each improvement immediately in
+    /// later particles' global or ring neighborhoods.
     Asynchronous,
 }
 
@@ -120,7 +127,7 @@ pub struct PSOConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvid
     position_initializer: SwarmPositionInitializer<T>,
     /// Social neighborhood topology.
     topology: SwarmTopology,
-    /// Synchronous or asynchronous particle updates.
+    /// Timing of particle updates.
     update_method: SwarmUpdateMethod,
     /// Initial particle velocity distribution.
     velocity_initializer: SwarmVelocityInitializer<T>,
@@ -229,7 +236,7 @@ where
         self
     }
 
-    /// Select synchronous or asynchronous updates.
+    /// Select when particle updates become visible within the swarm.
     pub const fn with_update_method(mut self, update_method: SwarmUpdateMethod) -> Self {
         self.update_method = update_method;
         self
@@ -322,25 +329,35 @@ where
         &self.swarm
     }
 
-    fn social_best(&self, particle_index: usize, topology: SwarmTopology) -> &Vector<T, B> {
-        match topology {
-            SwarmTopology::Global => &self.global_best_x,
-            SwarmTopology::Ring { radius } => {
-                let count = self.swarm.len();
-                let mut best_index = particle_index;
-                for offset in 1..=radius.min(count.saturating_sub(1)) {
-                    for candidate in [
-                        (particle_index + offset) % count,
-                        (particle_index + count - offset % count) % count,
-                    ] {
-                        if self.swarm[candidate].best_fx < self.swarm[best_index].best_fx {
-                            best_index = candidate;
-                        }
-                    }
+    fn ring_best<'a>(
+        &'a self,
+        index: usize,
+        radius: usize,
+        observed_moves: &'a [ParticleMove<T, B>],
+    ) -> &'a Vector<T, B> {
+        let personal_best = |j: usize| {
+            let particle = &self.swarm[j];
+            observed_moves
+                .get(j)
+                .filter(|trial| trial.fx < particle.best_fx && trial.fx.is_finite())
+                .map_or((&particle.best_x, particle.best_fx), |trial| {
+                    (&trial.x, trial.fx)
+                })
+        };
+        let count = self.swarm.len();
+        let mut best = personal_best(index);
+        for offset in 1..=radius.min(count.saturating_sub(1)) {
+            for index in [
+                (index + offset) % count,
+                (index + count - offset % count) % count,
+            ] {
+                let candidate = personal_best(index);
+                if candidate.1 < best.1 {
+                    best = candidate;
                 }
-                &self.swarm[best_index].best_x
             }
         }
+        best.0
     }
 }
 
@@ -479,25 +496,31 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        let random_scale = match config.update_method {
-            SwarmUpdateMethod::Synchronous => T::one(),
-            SwarmUpdateMethod::Asynchronous => T::literal(0.1),
-        };
+        let incremental = config.update_method == SwarmUpdateMethod::Asynchronous;
         let mut rng = self.rng.clone();
-        let mut moves = Vec::with_capacity(self.swarm.len());
+        let mut moves: Vec<ParticleMove<T, B>> = Vec::with_capacity(self.swarm.len());
+        let mut best_move: Option<usize> = None;
+        let mut best_fx = self.global_best_fx;
         for (index, particle) in self.swarm.iter().enumerate() {
-            let social_best = self.social_best(index, config.topology);
+            // Read the evaluated prefix in asynchronous mode and commit the whole sweep together.
+            let social_best = match config.topology {
+                SwarmTopology::Global if incremental => {
+                    best_move.map_or(&self.global_best_x, |best| &moves[best].x)
+                }
+                SwarmTopology::Global => &self.global_best_x,
+                SwarmTopology::Ring { radius } => {
+                    self.ring_best(index, radius, if incremental { &moves } else { &[] })
+                }
+            };
             let velocity = Vector::from_vec(
                 (0..particle.x.len())
                     .map(|index| {
                         config.inertia * particle.velocity.get(index)
                             + config.cognitive
                                 * T::random_unit(&mut rng)
-                                * random_scale
                                 * (particle.best_x.get(index) - particle.x.get(index))
                             + config.social
                                 * T::random_unit(&mut rng)
-                                * random_scale
                                 * (social_best.get(index) - particle.x.get(index))
                     })
                     .collect(),
@@ -508,22 +531,23 @@ where
                 Err(error) => return stop_on_evaluation_limit(status, problem, error),
             };
             status.evals.record_f();
-            moves.push((x, velocity, fx));
+            if fx < best_fx && fx.is_finite() {
+                best_move = Some(index);
+                best_fx = fx;
+            }
+            moves.push(ParticleMove { x, velocity, fx });
         }
         self.rng = rng;
-        for (particle, (x, velocity, fx)) in self.swarm.iter_mut().zip(moves) {
+        if let Some(best) = best_move {
+            self.global_best_x = moves[best].x.clone();
+            self.global_best_fx = best_fx;
+        }
+        for (particle, ParticleMove { x, velocity, fx }) in self.swarm.iter_mut().zip(moves) {
             particle.x = x;
             particle.velocity = velocity;
-            if !fx.is_finite() {
-                continue;
-            }
-            if fx < particle.best_fx {
+            if fx < particle.best_fx && fx.is_finite() {
                 particle.best_fx = fx;
                 particle.best_x = particle.x.clone();
-            }
-            if fx < self.global_best_fx {
-                self.global_best_fx = fx;
-                self.global_best_x = particle.x.clone();
             }
         }
         status.set_position(
@@ -565,7 +589,7 @@ mod tests {
     use super::*;
     use crate::core::{EvalCounts, EvaluationBudget, MaxSteps};
     use crate::test_functions::Rosenbrock;
-    use crate::traits::{Bounds, StopReason};
+    use crate::traits::{Bounds, Objective, StopReason};
     use std::{cell::Cell, convert::Infallible};
 
     #[derive(Default)]
@@ -580,6 +604,101 @@ mod tests {
                 3 => x.dot(x),
                 _ => f64::NEG_INFINITY,
             })
+        }
+    }
+
+    fn swarm_with_early_improvement() -> PSO {
+        let mut swarm = PSO::new(Some(42));
+        swarm.swarm = [(1.0, -1.0), (5.0, 0.0), (7.0, 0.0), (6.0, 0.0)]
+            .into_iter()
+            .map(|(x, velocity)| SwarmParticle {
+                x: [x].into(),
+                velocity: [velocity].into(),
+                best_x: [x].into(),
+                best_fx: x * x,
+            })
+            .collect();
+        swarm.global_best_x = [1.0].into();
+        swarm.global_best_fx = 1.0;
+        swarm
+    }
+
+    fn next_social_draw(rng: &mut Rng) -> f64 {
+        // PSO uses one draw for each attraction term in a one-dimensional move.
+        let _cognitive = rng.f64();
+        rng.f64()
+    }
+
+    #[test]
+    fn asynchronous_updates_share_improvements_with_later_neighbors() {
+        let mut rng = Rng::with_seed(42);
+        next_social_draw(&mut rng);
+        let second_draw = next_social_draw(&mut rng);
+        let third_draw = next_social_draw(&mut rng);
+        let problem = Objective::new(|x: &Vector, _: &()| x.dot(x));
+        for topology in [SwarmTopology::Global, SwarmTopology::Ring { radius: 1 }] {
+            for (update_method, second_target) in [
+                (SwarmUpdateMethod::Synchronous, 1.0_f64),
+                (SwarmUpdateMethod::Asynchronous, 0.0),
+            ] {
+                let mut swarm = swarm_with_early_improvement();
+                let mut status = GradientFreeStatus::default();
+                let config = PSOConfig {
+                    inertia: 1.0,
+                    cognitive: 0.0,
+                    social: 1.0,
+                    topology,
+                    update_method,
+                    ..PSOConfig::default()
+                };
+                swarm.step(0, &problem, &mut status, &(), &config).unwrap();
+
+                let second = second_draw.mul_add(second_target - 5.0, 5.0);
+                let third_target = match topology {
+                    SwarmTopology::Global => second_target,
+                    SwarmTopology::Ring { .. }
+                        if update_method == SwarmUpdateMethod::Asynchronous =>
+                    {
+                        second
+                    }
+                    SwarmTopology::Ring { .. } => 5.0,
+                };
+                let third = third_draw.mul_add(third_target - 7.0, 7.0);
+                assert!((swarm.particles()[1].x.get(0) - second).abs() < 1e-14);
+                assert!((swarm.particles()[2].x.get(0) - third).abs() < 1e-14);
+                assert_eq!(status.fx, 0.0);
+                assert_eq!(status.evals, EvalCounts::new(4, 0, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn asynchronous_social_targets_skip_nonfinite_trial_scores() {
+        let mut rng = Rng::with_seed(42);
+        next_social_draw(&mut rng);
+        let second_draw = next_social_draw(&mut rng);
+        let problem = Objective::new(|x: &Vector, _: &()| {
+            if x.get(0) == 0.0 {
+                f64::NEG_INFINITY
+            } else {
+                x.dot(x)
+            }
+        });
+        for topology in [SwarmTopology::Global, SwarmTopology::Ring { radius: 1 }] {
+            let mut swarm = swarm_with_early_improvement();
+            let mut status = GradientFreeStatus::default();
+            let config = PSOConfig {
+                inertia: 1.0,
+                cognitive: 0.0,
+                social: 1.0,
+                topology,
+                update_method: SwarmUpdateMethod::Asynchronous,
+                ..PSOConfig::default()
+            };
+            swarm.step(0, &problem, &mut status, &(), &config).unwrap();
+            let second = second_draw.mul_add(-4.0, 5.0);
+            assert!((swarm.particles()[1].x.get(0) - second).abs() < 1e-14);
+            assert_eq!(swarm.particles()[0].best_fx, 1.0);
         }
     }
 

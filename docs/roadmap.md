@@ -26,6 +26,7 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Share fresh and resumed step control, enforce zero-step limits, and cap default sampler runs (§8.7, §8.9, `5cfbe47`, `dc5578d`).
 - [x] Generate Rust CI workflows that run the all-features suite with OpenBLAS (§8.12, `f79f00f`).
 - [x] Share trust-region initialization and trial steps (§3.6, `279f342`).
+- [x] Make asynchronous PSO use same-sweep social improvements (§8.17).
 
 ### Run control and fitting foundations
 
@@ -80,7 +81,7 @@ Checked items are committed on `updates`. Items marked **In review** are impleme
 - [x] Add rank-normalized independent-chain diagnostics with bulk and tail ESS and mean MCSE (§7.1, `30c136f`).
 - [x] Add explicit warmup and sampling plans for AIES and ESS with retained sweep indices and exact proposal counts (§7.2, `1382f7f`).
 - [x] Add fixed-time Hamiltonian Monte Carlo with fused gradients and shared sampling plans (§7.3, `9fb6bf1`).
-- [x] Run AIES and ESS active groups on a caller-owned Rayon pool (§7.4).
+- [x] Run AIES and ESS active groups on a caller-owned Rayon pool (§7.4, `d610545`).
 - [ ] Evaluate the remaining performance, Rust ecosystem, sampling, and SDME ideas in §§5–7 and §9 once the core release work is ready.
 
 ## 1. Release scope and order
@@ -238,7 +239,7 @@ faster on the serial paths. Both serial samplers reproduced the pre-change trace
 | 14 | **Numerical gradients probe outside native bounds** | 4 | 3 | **Reproduced.** Starting L-BFGS-B at `0` with bounds `[0,1]` and the default numerical gradient calls a feasible-only objective at a negative point during initialization. The feasible optimum is at `0`. Provide the box to the numerical differentiation path and use one-sided probes where required. Preserve analytic gradient and fused callback behavior. [Native initialization](../src/algorithms/gradient/lbfgsb.rs#L906-L931) · [Default gradient](../src/traits/numeric_problem.rs#L35-L61) |
 | 15 | **A rectangular transform chain computes the wrong component Hessian** | 5 | 2 | **Reproduced.** Composing `u ↦ (u, u²)` with a scale of three on the second output returns Hessian zero for `3u²`. Differentiating the Jacobian gives six. The chain loops over the internal input dimension when it needs the intermediate dimension. Add rectangular expansion and reduction cases, specify dimension contracts, and audit intermediate-coordinate access and bounds layout. [Chain rule implementation](../src/traits/transform.rs#L158-L182) |
 | 16 | **The transformed objective wrapper bypasses fused second-order callbacks** | 5 | 2 | **Reproduced.** A direct fused value/gradient/Hessian call invoked one user callback. Through `TransformedProblem` with the identity path, it made four separate invocations and zero fused calls. The wrapper inherits the default combined methods, and its separate Hessian call requests gradient/Hessian again. Forward both combined methods explicitly, preserve the chain rule and counters, and verify transformed and identity paths through trust region. [Wrapper implementation](../src/traits/transform.rs#L790-L828) · [Default combined methods](../src/traits/numeric_problem.rs#L95-L126) |
-| 17 | **The asynchronous particle swarm uses a fixed social-best snapshot** | 3 | 3 | **Source finding.** Both modes compute each social target from the swarm at the start of the sweep. The asynchronous mode scales random attraction by `0.1`. Decide how to expose true incremental social updates while preserving the existing seeded behavior for callers who rely on it. [Particle swarm step](../src/algorithms/particles/pso.rs#L455) |
+| 17 | **The asynchronous particle swarm uses a fixed social-best snapshot** | 3 | 3 | **Reproduced.** The old asynchronous mode read the start-of-sweep bests. Asynchronous updates now use improvements from already evaluated particles in the same sweep for both global and ring neighborhoods. Both update methods use the configured attraction weights directly. All particle and RNG state is committed after the sweep completes. [Update methods and implementation](../src/algorithms/particles/pso.rs) |
 | 18 | **Hager–Zhang can pair a returned step with another point's value and gradient** | 4 | 2 | **Reproduced.** At iteration exhaustion on a quadratic, the best-effort result used the updated bracket's lower step and the previous lower step's evaluations. The search now returns the evaluated lower endpoint at the limit before attempting another refinement. [Iteration limit](../src/algorithms/line_search/hager_zhang.rs#L279-L285) |
 | 19 | **Backtracking can loop on nonfinite step caps** | 4 | 1 | **Reproduced with a call budget.** A `NaN` or infinite starting step stays nonfinite under contraction, so the old loop kept probing until the budget ran out. The search now treats positive infinity as unbounded and stops at the starting point for `NaN` and nonpositive caps. [Step initialization](../src/algorithms/line_search/backtracking_line_search.rs#L98-L103) |
 
