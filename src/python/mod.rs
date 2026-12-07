@@ -45,6 +45,9 @@ pub(crate) fn ganesh_error(error: crate::error::GaneshError) -> PyErr {
     match error {
         GaneshError::ConfigError(message) => GaneshConfigError::new_err(message),
         GaneshError::NumericalError(message) => GaneshNumericalError::new_err(message),
+        error @ GaneshError::RankDeficientLinearModel { .. } => {
+            GaneshNumericalError::new_err(error.to_string())
+        }
         GaneshError::FiniteDifference(error @ FiniteDifferenceError::Dimension { .. }) => {
             GaneshConfigError::new_err(error.to_string())
         }

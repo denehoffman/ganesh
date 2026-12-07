@@ -37,6 +37,10 @@ pub use affine::{AffineMap, AffineObjective};
 pub mod least_squares;
 pub use least_squares::{LeastSquaresProblem, ResidualEvaluation};
 
+/// Elimination of linear coefficients from nonlinear least squares.
+pub mod variable_projection;
+pub use variable_projection::{BasisEvaluation, VariableProjection, VariableProjectionResult};
+
 /// Candidate and objective interfaces for batched evaluations.
 pub mod batch;
 pub use batch::{
