@@ -13,6 +13,7 @@ mod nalgebra_backend;
 #[cfg(feature = "backend-ndarray")]
 mod ndarray_backend;
 mod qr;
+mod self_adjoint;
 
 #[cfg(feature = "backend-faer")]
 pub use faer_backend::{FaerMatrixStorage, FaerProvider, FaerVectorStorage};
@@ -21,6 +22,8 @@ pub use nalgebra_backend::NalgebraProvider;
 pub use ndarray_backend::NdArrayProvider;
 pub(crate) use qr::PivotedQr;
 pub use qr::QrLeastSquares;
+pub use self_adjoint::ComplexMatrix;
+pub(crate) use self_adjoint::PackedSelfAdjoint;
 
 /// Linear algebra provider and operation surface for dense vector and matrix storage.
 pub trait LinearAlgebra<T: RealScalar>: Clone + Debug + Send + Sync + 'static {
@@ -106,6 +109,26 @@ pub trait LinearAlgebra<T: RealScalar>: Clone + Debug + Send + Sync + 'static {
     fn mat_transpose(value: &Self::MatrixStorage) -> Self::MatrixStorage;
     /// Matrix-matrix product.
     fn mat_mul(lhs: &Self::MatrixStorage, rhs: &Self::MatrixStorage) -> Self::MatrixStorage;
+    /// Compute the lower Cholesky factor of a real symmetric positive-definite matrix.
+    /// Implementations may read only the lower triangle. Returns `None` on failure.
+    fn cholesky_lower(matrix: &Self::MatrixStorage) -> Option<Self::MatrixStorage> {
+        self_adjoint::cholesky_lower::<T, Self>(matrix)
+    }
+    /// Compute a lower Cholesky factor from the lower triangle of a Hermitian matrix.
+    /// The default embeds it in a real block matrix and uses [`Self::cholesky_lower`].
+    fn hermitian_cholesky_lower(matrix: &ComplexMatrix<T, Self>) -> Option<ComplexMatrix<T, Self>> {
+        matrix.embedded_cholesky_lower()
+    }
+    /// Compute a lower Cholesky factor of a positive-semidefinite Hermitian matrix.
+    /// The default tries the positive-definite factorization, then permits zero pivots
+    /// whose remaining columns vanish within rounding error.
+    fn semidefinite_cholesky_lower(
+        matrix: &ComplexMatrix<T, Self>,
+    ) -> Option<ComplexMatrix<T, Self>> {
+        matrix
+            .cholesky_lower()
+            .or_else(|| matrix.factor_lower(true))
+    }
     /// Matrix-vector product.
     fn mat_vec(matrix: &Self::MatrixStorage, vector: &Self::VectorStorage) -> Self::VectorStorage;
     /// Multiply the transpose by a vector, without an owned transpose when supported.
@@ -189,6 +212,17 @@ pub trait SymmetricEigen<T: RealScalar>: LinearAlgebra<T> {
     fn symmetric_eigen(
         matrix: &Self::MatrixStorage,
     ) -> Option<(Self::VectorStorage, Self::MatrixStorage)>;
+
+    /// Return the eigenvalues of a symmetric matrix without requiring eigenvectors.
+    fn symmetric_eigenvalues(matrix: &Self::MatrixStorage) -> Option<Self::VectorStorage> {
+        Self::symmetric_eigen(matrix).map(|(values, _)| values)
+    }
+
+    /// Return the eigenvalues from the lower triangle of a Hermitian matrix.
+    /// The default uses [`Self::symmetric_eigenvalues`] on a real representation.
+    fn hermitian_eigenvalues(matrix: &ComplexMatrix<T, Self>) -> Option<Self::VectorStorage> {
+        matrix.embedded_eigenvalues()
+    }
 }
 
 /// Scalar wrapper for future public APIs that want a crate-owned scalar type.

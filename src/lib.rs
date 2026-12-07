@@ -296,8 +296,8 @@ pub use core::FaerProvider;
 pub use core::NdArrayProvider;
 /// Re-export crate-owned scalar and linear algebra traits for generic optimizer APIs.
 pub use core::{
-    Determinant, LinearAlgebra, LinearSolve, LuSolver, Matrix, NalgebraProvider, PseudoInverse,
-    QrLeastSquares, RandomScalar, RealScalar, Scalar, SymmetricEigen, Vector,
+    ComplexMatrix, Determinant, LinearAlgebra, LinearSolve, LuSolver, Matrix, NalgebraProvider,
+    PseudoInverse, QrLeastSquares, RandomScalar, RealScalar, Scalar, SymmetricEigen, Vector,
 };
 pub use traits::{
     Bounds, IdentityTransform, ScalarBound, ScaleTransform, Transform, TransformedProblem,

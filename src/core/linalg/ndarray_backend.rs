@@ -4,7 +4,8 @@ use super::{
 };
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{
-    Determinant as NdDeterminant, Eigh, Factorize, Inverse, LUFactorized, Lapack, Solve, UPLO,
+    Cholesky, Determinant as NdDeterminant, EigValsh, Eigh, Factorize, Inverse, LUFactorized,
+    Lapack, Solve, UPLO,
 };
 use std::{
     fmt::{self, Debug},
@@ -146,6 +147,10 @@ where
         lhs.dot(rhs)
     }
 
+    fn cholesky_lower(matrix: &Self::MatrixStorage) -> Option<Self::MatrixStorage> {
+        matrix.cholesky(UPLO::Lower).ok()
+    }
+
     fn mat_vec(matrix: &Self::MatrixStorage, vector: &Self::VectorStorage) -> Self::VectorStorage {
         matrix.dot(vector)
     }
@@ -245,6 +250,10 @@ where
         matrix: &Self::MatrixStorage,
     ) -> Option<(Self::VectorStorage, Self::MatrixStorage)> {
         matrix.clone().eigh(UPLO::Lower).ok()
+    }
+
+    fn symmetric_eigenvalues(matrix: &Self::MatrixStorage) -> Option<Self::VectorStorage> {
+        matrix.eigvalsh(UPLO::Lower).ok()
     }
 }
 

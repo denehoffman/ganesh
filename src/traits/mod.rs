@@ -61,3 +61,11 @@ pub use transform::{
     Bounds, IdentityTransform, PeriodicTransform, PreparedTransform, ScalarBound, ScaleTransform,
     Transform, TransformChain, TransformEvaluation, TransformedProblem,
 };
+
+/// Apply a transform to selected positions in a parameter vector.
+pub mod indexed_transform;
+pub use indexed_transform::IndexedTransform;
+
+/// Coordinates for positive-definite and positive-semidefinite matrices.
+pub mod normalized_cholesky;
+pub use normalized_cholesky::NormalizedCholesky;

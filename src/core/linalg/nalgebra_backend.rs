@@ -1,13 +1,27 @@
 use super::{
-    Determinant, LinearAlgebra, LinearSolve, LuSolver, PseudoInverse, QrLeastSquares, RealScalar,
-    SymmetricEigen,
+    ComplexMatrix, Determinant, LinearAlgebra, LinearSolve, LuSolver, PseudoInverse,
+    QrLeastSquares, RealScalar, SymmetricEigen,
 };
-use nalgebra::{DMatrix, DVector, LU};
+use nalgebra::{Complex, DMatrix, DVector, LU};
 use std::sync::Arc;
 
 /// Nalgebra dynamic vector/matrix provider.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NalgebraProvider;
+
+fn hermitian<T: RealScalar + nalgebra::RealField>(
+    matrix: &ComplexMatrix<T, NalgebraProvider>,
+) -> Option<DMatrix<Complex<T>>> {
+    matrix.valid_lower_triangle().then_some(())?;
+    Some(DMatrix::from_fn(
+        matrix.real().rows(),
+        matrix.real().cols(),
+        |row, col| {
+            let (real, imaginary) = matrix.hermitian_entry(row, col);
+            Complex::new(real, imaginary)
+        },
+    ))
+}
 
 impl<T: RealScalar + nalgebra::RealField> LinearAlgebra<T> for NalgebraProvider {
     type VectorStorage = DVector<T>;
@@ -152,6 +166,22 @@ impl<T: RealScalar + nalgebra::RealField> LinearAlgebra<T> for NalgebraProvider 
         lhs * rhs
     }
 
+    fn cholesky_lower(matrix: &Self::MatrixStorage) -> Option<Self::MatrixStorage> {
+        matrix.is_square().then_some(())?;
+        matrix.clone().cholesky().map(nalgebra::Cholesky::unpack)
+    }
+
+    fn hermitian_cholesky_lower(matrix: &ComplexMatrix<T, Self>) -> Option<ComplexMatrix<T, Self>> {
+        let lower = hermitian(matrix)?.cholesky()?.unpack();
+        Some(ComplexMatrix::from_complex_lower(
+            lower.nrows(),
+            |row, col| {
+                let entry = lower[(row, col)];
+                (entry.re, entry.im)
+            },
+        ))
+    }
+
     fn mat_vec(matrix: &Self::MatrixStorage, vector: &Self::VectorStorage) -> Self::VectorStorage {
         matrix * vector
     }
@@ -221,6 +251,14 @@ impl<T: RealScalar + nalgebra::RealField> SymmetricEigen<T> for NalgebraProvider
         }
         let decomposition = nalgebra::linalg::SymmetricEigen::new(matrix.clone());
         Some((decomposition.eigenvalues, decomposition.eigenvectors))
+    }
+
+    fn symmetric_eigenvalues(matrix: &Self::MatrixStorage) -> Option<Self::VectorStorage> {
+        matrix.is_square().then(|| matrix.symmetric_eigenvalues())
+    }
+
+    fn hermitian_eigenvalues(matrix: &ComplexMatrix<T, Self>) -> Option<Self::VectorStorage> {
+        Some(hermitian(matrix)?.symmetric_eigenvalues())
     }
 }
 
