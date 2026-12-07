@@ -69,3 +69,7 @@ pub use indexed_transform::IndexedTransform;
 /// Coordinates for positive-definite and positive-semidefinite matrices.
 pub mod normalized_cholesky;
 pub use normalized_cholesky::NormalizedCholesky;
+
+/// Euclidean projections for constrained minimization.
+pub mod projection;
+pub use projection::{FixedTracePsd, IntersectionProjection, Projection};

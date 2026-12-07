@@ -23,7 +23,7 @@ pub use ndarray_backend::NdArrayProvider;
 pub(crate) use qr::PivotedQr;
 pub use qr::QrLeastSquares;
 pub use self_adjoint::ComplexMatrix;
-pub(crate) use self_adjoint::PackedSelfAdjoint;
+pub(crate) use self_adjoint::{PackedSelfAdjoint, SpectralBlock};
 
 /// Linear algebra provider and operation surface for dense vector and matrix storage.
 pub trait LinearAlgebra<T: RealScalar>: Clone + Debug + Send + Sync + 'static {
