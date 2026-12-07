@@ -81,6 +81,11 @@ pub trait PreparedTransform<T: RealScalar, B: LinearAlgebra<T>> {
     /// The external-by-internal Jacobian at the prepared point.
     fn jacobian(&self) -> &Matrix<T, B>;
 
+    /// Pull a gradient back, optionally without constructing the full Jacobian.
+    fn pullback_gradient(&self, gradient: &Vector<T, B>) -> Vector<T, B> {
+        self.jacobian().transpose_mul_vec(gradient)
+    }
+
     /// Add the weighted sum of external component Hessians to an internal-space Hessian.
     fn add_weighted_component_hessians(&self, weights: &Vector<T, B>, hessian: &mut Matrix<T, B>);
 }
@@ -1246,7 +1251,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> TransformEvaluation<'_, T, B> {
     ) -> Vector<T, B> {
         match self {
             Self::Mapped(_) => transform.pullback_gradient(internal, gradient),
-            Self::Prepared(point) => point.jacobian().transpose_mul_vec(gradient),
+            Self::Prepared(point) => point.pullback_gradient(gradient),
         }
     }
 

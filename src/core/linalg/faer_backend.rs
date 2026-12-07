@@ -1,8 +1,9 @@
 use super::{
-    Determinant, LinearAlgebra, LinearSolve, LuSolver, PseudoInverse, QrLeastSquares, RealScalar,
-    SymmetricEigen,
+    ComplexMatrix, Determinant, LinearAlgebra, LinearSolve, LuSolver, PseudoInverse,
+    QrLeastSquares, RealScalar, SymmetricEigen,
 };
 use faer::{
+    complex::Complex,
     dyn_stack::{MemBuffer, MemStack},
     linalg::{
         solvers::{DenseSolveCore, PartialPivLu, Solve, SolveLstsq},
@@ -34,6 +35,20 @@ use std::sync::Arc;
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FaerProvider;
+
+fn hermitian<T: RealScalar + RealField>(
+    matrix: &ComplexMatrix<T, FaerProvider>,
+) -> Option<Mat<Complex<T>>> {
+    matrix.valid_lower_triangle().then_some(())?;
+    Some(Mat::from_fn(
+        matrix.real().rows(),
+        matrix.real().cols(),
+        |row, col| {
+            let (real, imaginary) = matrix.hermitian_entry(row, col);
+            Complex::new(real, imaginary)
+        },
+    ))
+}
 
 /// Native faer column storage with Serde support for checkpoints and summaries.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +240,28 @@ impl<T: RealScalar + RealField> LinearAlgebra<T> for FaerProvider {
         FaerMatrixStorage(&lhs.0 * &rhs.0)
     }
 
+    fn cholesky_lower(matrix: &Self::MatrixStorage) -> Option<Self::MatrixStorage> {
+        let matrix = &matrix.0;
+        if matrix.nrows() != matrix.ncols() || !matrix.is_all_finite() {
+            return None;
+        }
+        Some(FaerMatrixStorage(
+            matrix.llt(Side::Lower).ok()?.L().to_owned(),
+        ))
+    }
+
+    fn hermitian_cholesky_lower(matrix: &ComplexMatrix<T, Self>) -> Option<ComplexMatrix<T, Self>> {
+        let decomposition = hermitian(matrix)?.llt(Side::Lower).ok()?;
+        let lower = decomposition.L();
+        Some(ComplexMatrix::from_complex_lower(
+            lower.nrows(),
+            |row, col| {
+                let entry = lower[(row, col)];
+                (entry.re, entry.im)
+            },
+        ))
+    }
+
     fn mat_vec(matrix: &Self::MatrixStorage, vector: &Self::VectorStorage) -> Self::VectorStorage {
         FaerVectorStorage(&matrix.0 * &vector.0)
     }
@@ -348,6 +385,24 @@ impl<T: RealScalar + RealField> SymmetricEigen<T> for FaerProvider {
             FaerVectorStorage(decomposition.S().column_vector().to_owned()),
             FaerMatrixStorage(decomposition.U().to_owned()),
         ))
+    }
+
+    fn symmetric_eigenvalues(matrix: &Self::MatrixStorage) -> Option<Self::VectorStorage> {
+        let matrix = &matrix.0;
+        if matrix.nrows() != matrix.ncols() || !matrix.is_all_finite() {
+            return None;
+        }
+        matrix
+            .self_adjoint_eigenvalues(Side::Lower)
+            .ok()
+            .map(Self::vector_from_vec)
+    }
+
+    fn hermitian_eigenvalues(matrix: &ComplexMatrix<T, Self>) -> Option<Self::VectorStorage> {
+        hermitian(matrix)?
+            .self_adjoint_eigenvalues(Side::Lower)
+            .ok()
+            .map(Self::vector_from_vec)
     }
 }
 
