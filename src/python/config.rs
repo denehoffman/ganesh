@@ -1004,6 +1004,10 @@ impl PyESSConfig {
 }
 
 /// Particle-swarm configuration.
+///
+/// The `synchronous` update method uses the best positions from the start of
+/// the sweep. The `asynchronous` method makes each improvement visible within
+/// the same sweep.
 #[pyclass(name = "PSOConfig", frozen, from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyPSOConfig {

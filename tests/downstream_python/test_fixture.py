@@ -33,6 +33,8 @@ class DownstreamPythonTest(unittest.TestCase):
         self.assertIsInstance(ganesh.AIESConfig(sampling_plan=plan), ganesh.AIESConfig)
         with self.assertRaises(ganesh.GaneshConfigError):
             ganesh.ESSConfig(sampling_plan=plan, adaptive_steps=11)
+        for method in ('synchronous', 'asynchronous'):
+            self.assertIsInstance(ganesh.PSOConfig(update_method=method), ganesh.PSOConfig)
 
         wrong_dimension = ganesh.LBFGSBConfig(bounds=[(-1.0, 1.0)] * 2)
         report = minimize(quadratic, self.init, wrong_dimension, ganesh.MaxSteps(5))
