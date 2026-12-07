@@ -301,6 +301,62 @@ impl<T: RealScalar, B: SymmetricEigen<T>> ComplexMatrix<T, B> {
                 .collect(),
         ))
     }
+
+    pub(crate) fn spectral_block(&self) -> Option<SpectralBlock<T, B>> {
+        let complex = self.imaginary.is_some();
+        let embedding = if complex {
+            Some(self.real_embedding()?)
+        } else {
+            None
+        };
+        let matrix = embedding.as_ref().unwrap_or(&self.real);
+        let (values, vectors) = matrix.symmetric_eigen()?;
+        (values.len() == matrix.rows()
+            && (vectors.rows(), vectors.cols()) == (matrix.rows(), matrix.cols())
+            && values.all_finite())
+        .then_some(SpectralBlock {
+            values,
+            vectors,
+            complex,
+        })
+    }
+}
+
+/// An orthogonal spectral decomposition of a real symmetric block or its Hermitian real lift.
+pub struct SpectralBlock<T: RealScalar, B: LinearAlgebra<T>> {
+    pub(crate) values: Vector<T, B>,
+    vectors: Matrix<T, B>,
+    complex: bool,
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> SpectralBlock<T, B> {
+    /// Reconstruct a block from new eigenvalues. For a complex block the input
+    /// describes half the real embedding, so its trace equals the complex trace.
+    pub(crate) fn reconstruct(self, weights: impl Iterator<Item = T>) -> ComplexMatrix<T, B> {
+        let mut weighted = self.vectors.clone();
+        for (col, value) in weights.enumerate() {
+            for row in 0..weighted.rows() {
+                weighted.set(row, col, weighted.get(row, col) * value);
+            }
+        }
+        let real = weighted.mul_mat(&self.vectors.transpose());
+        if !self.complex {
+            return ComplexMatrix::from_real(real);
+        }
+        // Average with the conjugate copy in the real embedding before unpacking.
+        // This preserves positivity even when roundoff splits paired eigenvalues.
+        ComplexMatrix::from_complex_lower(real.rows() / 2, |row, col| {
+            let (row, col) = (2 * row, 2 * col);
+            (
+                real.get(row, col) + real.get(row + 1, col + 1),
+                if row == col {
+                    T::zero()
+                } else {
+                    real.get(row + 1, col) - real.get(row, col + 1)
+                },
+            )
+        })
+    }
 }
 
 pub(super) fn cholesky_lower<T: RealScalar, B: LinearAlgebra<T>>(
@@ -371,6 +427,10 @@ impl PackedSelfAdjoint {
             blocks,
             complex,
         })
+    }
+
+    pub(crate) const fn is_complex(&self) -> bool {
+        self.complex
     }
 
     const fn index(&self, offset: usize, row: usize, col: usize) -> usize {

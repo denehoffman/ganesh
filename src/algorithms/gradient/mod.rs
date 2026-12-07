@@ -22,6 +22,12 @@ pub use trust_region::{
     TrustRegion, TrustRegionConfig, TrustRegionGTerminator, TrustRegionSubproblem,
 };
 
+/// Projected gradient minimization over convex sets.
+pub mod projected_gradient;
+pub use projected_gradient::{
+    ProjectedGradient, ProjectedGradientConfig, ProjectedGradientSummary,
+};
+
 /// Status used by gradient-based minimizers.
 pub mod gradient_status;
 pub use gradient_status::GradientStatus;
