@@ -13,6 +13,26 @@
         {
           "type": "generic",
           "path": "CITATION.cff"
+        },
+        {
+          "type": "toml",
+          "path": "benches/bbob/Cargo.lock",
+          "jsonpath": "$.package[?(!@.source && (@.name.value || @.name) == 'ganesh')].version"
+        },
+        {
+          "type": "toml",
+          "path": "benches/dense_backends/Cargo.lock",
+          "jsonpath": "$.package[?(!@.source && (@.name.value || @.name) == 'ganesh')].version"
+        },
+        {
+          "type": "toml",
+          "path": "examples/egobox/Cargo.lock",
+          "jsonpath": "$.package[?(!@.source && (@.name.value || @.name) == 'ganesh')].version"
+        },
+        {
+          "type": "toml",
+          "path": "tests/downstream_python/Cargo.lock",
+          "jsonpath": "$.package[?(!@.source && (@.name.value || @.name) == 'ganesh')].version"
         }
       ]
     }
