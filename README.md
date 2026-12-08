@@ -219,6 +219,8 @@ a standalone `uv` script whose Python dependencies are pinned inline.
 
 The [solver and fitting cookbook](docs/solver-cookbook.md) matches these examples
 to different fitting problems and explains how to read the results.
+The [guide to migrating from 0.30.1](docs/migration-0.30.1.md) shows how to update
+existing Rust and Python callers.
 
 ## Python Bindings for Downstream Crates
 
