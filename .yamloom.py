@@ -26,7 +26,7 @@ benchmark_workflow = Workflow(
     jobs={
         'benchmarks': Job(
             name='Run Benchmarks',
-            runs_on='ubuntu-latest',
+            runs_on='ubuntu-24.04',
             steps=[
                 Checkout(),
                 SetupRust(),
@@ -97,7 +97,7 @@ rust_workflow = Workflow(
         ),
         'downstream-python': Job(
             name='Downstream Python wheel',
-            runs_on='ubuntu-latest',
+            runs_on='ubuntu-24.04',
             strategy=Strategy(matrix=Matrix(python=['3.9', '3.15']), fast_fail=False),
             steps=[
                 Checkout(),
