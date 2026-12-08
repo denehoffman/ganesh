@@ -41,6 +41,25 @@ fn nist_reference_fits_converge_from_both_certified_starts() {
 }
 
 #[test]
+fn nist_numerical_jacobian_handles_a_rescaled_rate() {
+    let fixture = &nist::FIXTURES[0];
+    let rate_scale = 100.0;
+    let problem = |x: &Vector, _: &()| {
+        let physical = [x.get(0), rate_scale * x.get(1)].into();
+        Ok::<_, Infallible>(fixture.evaluate(&physical, false))
+    };
+    let [amplitude, rate] = fixture.starts[0];
+    let result = LevenbergMarquardt::default()
+        .process_default(&problem, &(), [amplitude, rate / rate_scale])
+        .unwrap();
+    assert!(result.fit.message.success(), "{}", result.fit);
+    let [amplitude, rate] = fixture.parameters;
+    assert!((result.fit.x.get(0) / amplitude - 1.0).abs() < 5e-6);
+    assert!((rate_scale * result.fit.x.get(1) / rate - 1.0).abs() < 5e-6);
+    assert!((2.0 * result.fit.fx / fixture.rss - 1.0).abs() < 1e-8);
+}
+
+#[test]
 fn reports_the_rank_of_the_undamped_jacobian() {
     let problem = |x: &Vector, _: &()| {
         let residual = x.get(0) + x.get(1) - 1.0;

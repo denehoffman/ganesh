@@ -422,20 +422,32 @@ fn numerical_jacobian<T, B, P, U, E>(
     problem: &P,
     x: &Vector<T, B>,
     rows: usize,
+    previous: Option<&Model<T, B>>,
     args: &U,
     config: &LevenbergMarquardtConfig<T>,
     evals: &mut EvalCounts,
 ) -> GaneshResult<Matrix<T, B>, E>
 where
     T: RealScalar,
-    B: LinearAlgebra<T>,
+    B: QrLeastSquares<T>,
     P: LeastSquaresProblem<T, B, U, E>,
 {
     let mut point = x.clone();
     let mut jacobian = Matrix::zeros(rows, x.len());
+    let relative_step = T::epsilon().cbrt();
+    let previous_scale = previous.map(|model| (&model.scales, model.model_residuals().norm()));
     for col in 0..x.len() {
         let center = x.get(col);
-        let step = T::epsilon().cbrt() * (center.abs() + T::one());
+        // For a sensitive column, a unit parameter scale can give an overly wide probe.
+        // Use the displacement that would change the previous linearized residual by its
+        // norm, bounded below to limit cancellation and above by the original unit scale.
+        let reference = previous_scale.map_or_else(T::one, |(scales, residual_norm)| {
+            min(
+                T::one(),
+                max(relative_step, residual_norm / scales.get(col)),
+            )
+        });
+        let step = relative_step * (center.abs() + reference);
         let (lower, upper) = (center - step, center + step);
         if !lower.is_finite() || !upper.is_finite() || upper <= lower {
             return Err(GaneshError::NumericalError(
@@ -476,7 +488,9 @@ impl<T: RealScalar, B: QrLeastSquares<T>> Model<T, B> {
         } = evaluation;
         let mut jacobian = match jacobian {
             Some(matrix) => matrix,
-            None => numerical_jacobian(problem, &x, residuals.len(), args, config, evals)?,
+            None => {
+                numerical_jacobian(problem, &x, residuals.len(), previous, args, config, evals)?
+            }
         };
         if (jacobian.rows(), jacobian.cols()) != (residuals.len(), x.len()) {
             return Err(GaneshError::ConfigError(format!(
