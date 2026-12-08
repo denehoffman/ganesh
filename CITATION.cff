@@ -5,7 +5,7 @@ title: "ganesh: Function Minimization in Rust, Simplified"
 authors:
   - family-names: Hoffman
     given-names: Nathaniel Dene
-version: 0.30.1 # x-release-please-version
+version: 0.31.0 # x-release-please-version
 repository-code: "https://github.com/denehoffman/ganesh"
 url: "https://docs.rs/ganesh"
 license:
