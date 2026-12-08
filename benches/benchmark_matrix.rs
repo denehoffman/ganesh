@@ -29,11 +29,14 @@ fn start(n: usize) -> Vector<f64> {
     vec![2.0; n].into()
 }
 
-fn walkers(n: usize) -> Vec<Vector<f64>> {
+fn walkers(n: usize, jitter: f64) -> Vec<Vector<f64>> {
     (0..12)
         .map(|i| {
             (0..n)
-                .map(|j| if (i + j) % 2 == 0 { -1.5 } else { 1.5 })
+                .map(|j| {
+                    let center = if (i + j) % 2 == 0 { -1.5 } else { 1.5 };
+                    center + jitter * (((i + 1) * (j + 3)) as f64).sin()
+                })
                 .collect::<Vec<_>>()
                 .into()
         })
@@ -41,7 +44,7 @@ fn walkers(n: usize) -> Vec<Vector<f64>> {
 }
 
 macro_rules! bench_optimizer {
-    ($group:expr, $name:literal, $n:expr, $setup:expr) => {
+    ($group:expr, $name:expr, $n:expr, $setup:expr) => {
         $group.bench_with_input(BenchmarkId::new($name, $n), &$n, |b, &_n| {
             b.iter_batched(
                 || $setup,
@@ -640,20 +643,24 @@ fn benchmark_samplers(c: &mut Criterion) {
             (
                 Rosenbrock { n },
                 AIES::new(Some(7)),
-                AIESInit::new(walkers(n)).unwrap(),
+                AIESInit::new(walkers(n, 0.0)).unwrap(),
                 AIESConfig::default(),
                 Callbacks::empty().with_terminator(MaxSteps(30)),
             )
         });
-        bench_optimizer!(group, "ess", n, {
-            (
-                Rosenbrock { n },
-                ESS::new(Some(7)),
-                ESSInit::new(walkers(n)).unwrap(),
-                ESSConfig::default(),
-                Callbacks::empty().with_terminator(MaxSteps(30)),
-            )
-        });
+        // Spread the regular ESS starts across all dimensions. Keep the original
+        // two-position ensemble as a separate benchmark for zero directions.
+        for (name, jitter) in [("ess", 0.02), ("ess-duplicate-start", 0.0)] {
+            bench_optimizer!(group, name, n, {
+                (
+                    Rosenbrock { n },
+                    ESS::new(Some(7)),
+                    ESSInit::new(walkers(n, jitter)).unwrap(),
+                    ESSConfig::default(),
+                    Callbacks::empty().with_terminator(MaxSteps(30)),
+                )
+            });
+        }
     }
     group.finish();
 }

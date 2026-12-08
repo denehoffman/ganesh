@@ -110,7 +110,8 @@ pub(super) const fn selects_sweep(step: usize, warmup: usize, stride: NonZeroUsi
 /// Proposal counts for one walker across completed sweeps.
 ///
 /// AIES attempts one proposal per sweep and HMC one per trajectory. ESS counts
-/// shrink-stage candidates and accepts one per completed sweep. Bracket
+/// shrink-stage candidates and accepts one per completed sweep. A zero direction
+/// counts as one accepted repeat without a density evaluation. Bracket
 /// expansion contributes to density evaluations. Attempts from rolled-back
 /// sweeps are reported through evaluation counts, while proposal totals
 /// describe the completed transition history.
