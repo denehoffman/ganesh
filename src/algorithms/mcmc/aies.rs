@@ -87,7 +87,7 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> InitialWalker<T, B> {
                 log_jacobian: None,
             });
         };
-        let internal = transform.try_to_internal(point)?;
+        let internal = transform.to_internal(point)?;
         check_dimension("internal sampling coordinates", internal.len(), point.len())?;
         if !internal.all_finite() {
             return Err(GaneshError::ConfigError(

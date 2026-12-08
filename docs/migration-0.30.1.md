@@ -229,6 +229,10 @@ terminators still control any additional stops.
   fallible objective, `with_evaluation_error` lifts a configuration
   `GaneshError` into that type. The generic algorithm and objective traits
   still let a downstream callback retain its own error type.
+- `Transform::to_internal` and `TransformedProblem::to_internal` now return
+  `GaneshResult`. Calls to `try_to_internal` can use `to_internal` with the same
+  error handling. Custom transforms can return an error for an invalid seed
+  or use the default implementation when they have no inverse.
 - If you use `with_parameter_names` as an extension method, import
   `ganesh::traits::SupportsParameterNames`. This replaces the separate
   `HasParameterNames` trait for summaries.

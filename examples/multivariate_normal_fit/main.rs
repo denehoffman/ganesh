@@ -57,7 +57,7 @@ fn output_path() -> PathBuf {
 fn main() -> Result<(), Box<dyn Error>> {
     let truth: [f64; 5] = [1.2, 2.3, 0.6, 0.25, 0.7];
     let transform = IndexedTransform::new(2..5, NormalizedCholesky::symmetric(&[2])?)?;
-    let coordinates: Vector = transform.try_to_internal(&truth.into())?;
+    let coordinates: Vector = transform.to_internal(&truth.into())?;
     let (l00, l10, l11) = (
         coordinates.get(2).exp(),
         coordinates.get(3),
@@ -94,7 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     println!("Conjugate gradient\n{fit}\n");
 
-    let center = transform.to_internal(&fit.x);
+    let center = transform.to_internal(&fit.x)?;
     let walkers: Vec<Vector> = (0..32)
         .map(|_| {
             let proposal: Vector = (0..5)

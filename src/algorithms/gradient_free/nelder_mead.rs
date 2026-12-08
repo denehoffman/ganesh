@@ -715,7 +715,7 @@ where
                         .iter()
                         .map(|vertex| {
                             check_dimension("custom simplex vertex", vertex.len(), init.len())?;
-                            let internal = transformed.try_to_internal(vertex)?;
+                            let internal = transformed.to_internal(vertex)?;
                             check_dimension(
                                 "transformed simplex vertex",
                                 internal.len(),

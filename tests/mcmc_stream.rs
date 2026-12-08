@@ -13,7 +13,7 @@ use ganesh::{
         AIES, ESS,
     },
     core::{Callbacks, EvaluationBudget, MCMCSummary, MaxSteps},
-    error::GaneshError,
+    error::{GaneshError, GaneshResult},
     traits::{Algorithm, LogDensity, StopReason, Transform},
     Matrix, NalgebraProvider, ScaleTransform, Vector,
 };
@@ -48,7 +48,7 @@ impl Transform<f64, NalgebraProvider> for CountedScale {
         self.inner.to_external(x)
     }
 
-    fn to_internal(&self, x: &Vector) -> Vector {
+    fn to_internal(&self, x: &Vector) -> GaneshResult<Vector> {
         self.inner.to_internal(x)
     }
 
