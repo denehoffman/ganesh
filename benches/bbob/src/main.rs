@@ -65,6 +65,7 @@ struct Objective<'suite> {
     measurements: RefCell<Measurements<'suite>>,
     optimum: f64,
     budget: usize,
+    recover_nonfinite_trials: bool,
 }
 
 impl CostFunction<f64, NalgebraProvider, (), EvaluationError> for Objective<'_> {
@@ -99,6 +100,10 @@ impl CostFunction<f64, NalgebraProvider, (), EvaluationError> for Objective<'_> 
             }
         }
         Ok(value)
+    }
+
+    fn is_recoverable_trial_error(&self, error: &EvaluationError) -> bool {
+        self.recover_nonfinite_trials && matches!(error, EvaluationError::NonfiniteValue { .. })
     }
 }
 
@@ -216,7 +221,13 @@ struct Report {
     elapsed_ns: u128,
 }
 
-fn run(problem: Problem<'_>, solver: Solver, budget: usize, seed: u64) -> Report {
+fn run(
+    problem: Problem<'_>,
+    solver: Solver,
+    budget: usize,
+    seed: u64,
+    recover_nonfinite_trials: bool,
+) -> Report {
     let mut start = vec![0.0; problem.dimension()];
     problem.initial_solution(&mut start);
     let objective = Objective {
@@ -228,6 +239,7 @@ fn run(problem: Problem<'_>, solver: Solver, budget: usize, seed: u64) -> Report
             first_hits: [None; TARGETS.len()],
         }),
         budget,
+        recover_nonfinite_trials,
     };
 
     let start = Vector::from_vec(start);
@@ -281,11 +293,12 @@ fn print_row(
     solver: Solver,
     budget_per_dimension: usize,
     seed: u64,
+    recover_nonfinite_trials: bool,
 ) -> io::Result<()> {
     let problem = case.problem(suite);
     let id = problem.id().to_owned();
     let budget = budget_per_dimension * case.dimension;
-    let report = run(problem, solver, budget, seed);
+    let report = run(problem, solver, budget, seed, recover_nonfinite_trials);
     write!(
         output,
         "{},{id},{},{},{},{},{seed},{budget},{}",
@@ -343,6 +356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut seeds = vec![DEFAULT_SEED];
     let mut selected_case = None;
     let mut selected_solver = None;
+    let mut recover_nonfinite_trials = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -356,6 +370,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--budget-per-dimension" => budget = positive_number(args.next(), &arg)?,
             "--seeds" => seeds = parse_seeds(&args.next().ok_or("--seeds needs a seed list")?)?,
+            "--recover-nonfinite-trials" => recover_nonfinite_trials = true,
             "--case" => {
                 let function = positive_number(args.next(), "--case FUNCTION")?;
                 let dimension = positive_number(args.next(), "--case DIMENSION")?;
@@ -382,7 +397,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!(
                     "ganesh-bbob [--smoke | --full] [--case FUNCTION DIMENSION INSTANCE]\n\
                      [--solver nelder-mead|differential-evolution|cmaes|lbfgsb|trust-region]\n\
-                     [--budget-per-dimension N] [--seeds N[,N...]]"
+                     [--budget-per-dimension N] [--seeds N[,N...]] [--recover-nonfinite-trials]"
                 );
                 return Ok(());
             }
@@ -414,7 +429,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &seeds[..1]
             };
             for &seed in trial_seeds {
-                print_row(&mut output, &mut suite, case, solver, budget, seed)?;
+                print_row(
+                    &mut output,
+                    &mut suite,
+                    case,
+                    solver,
+                    budget,
+                    seed,
+                    recover_nonfinite_trials,
+                )?;
             }
         }
     }
@@ -447,7 +470,7 @@ mod tests {
         let mut suite = Suite::bbob();
         for case in cases(&[2], 1) {
             for solver in Solver::ALL {
-                let report = run(case.problem(&mut suite), solver, 200, DEFAULT_SEED);
+                let report = run(case.problem(&mut suite), solver, 200, DEFAULT_SEED, false);
                 assert!(report.best_gap.is_finite(), "{case:?} {solver:?}");
                 assert!((1..=200).contains(&report.calls), "{case:?} {solver:?}");
                 if report.stop == Stop::ValueBudget {
@@ -475,9 +498,46 @@ mod tests {
             dimension: 2,
             instance: 1,
         };
-        let report = run(case.problem(&mut suite), Solver::Lbfgsb, 2, DEFAULT_SEED);
-        assert_eq!(report.stop, Stop::ValueBudget);
-        assert_eq!(report.calls, 2);
+        for recover_nonfinite_trials in [false, true] {
+            let report = run(
+                case.problem(&mut suite),
+                Solver::Lbfgsb,
+                2,
+                DEFAULT_SEED,
+                recover_nonfinite_trials,
+            );
+            assert_eq!(report.stop, Stop::ValueBudget);
+            assert_eq!(report.calls, 2);
+        }
+    }
+
+    #[test]
+    fn bent_cigar_can_recover_from_a_nonfinite_trial() {
+        let mut suite = Suite::bbob();
+        let case = Case {
+            function: 12,
+            dimension: 5,
+            instance: 1,
+        };
+        let strict = run(
+            case.problem(&mut suite),
+            Solver::Lbfgsb,
+            1000,
+            DEFAULT_SEED,
+            false,
+        );
+        assert_eq!(strict.stop, Stop::NonfiniteValue);
+
+        let recovered = run(
+            case.problem(&mut suite),
+            Solver::Lbfgsb,
+            1000,
+            DEFAULT_SEED,
+            true,
+        );
+        assert_ne!(recovered.stop, Stop::NonfiniteValue);
+        assert!(recovered.first_hits[2].is_some(), "{:?}", recovered.stop);
+        assert!(recovered.calls > strict.calls && recovered.calls <= 1000);
     }
 
     #[test]
