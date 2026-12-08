@@ -33,7 +33,7 @@ use std::cell::OnceCell;
 /// gradient-based solver can therefore stop at a singular seed even when a
 /// higher-rank matrix would improve the objective. You can inspect the smallest
 /// eigenvalue with [`Self::minimum_eigenvalue`] and validate a seed with
-/// [`Transform::try_to_internal`].
+/// [`Transform::to_internal`].
 ///
 /// ```
 /// use ganesh::{
@@ -576,12 +576,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> Transform<T, B> for NormalizedCholesky<
         Ok(external)
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        self.try_to_internal(external)
-            .unwrap_or_else(|error| panic!("{error}"))
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         self.check_matrix(external)?;
         let unit = self.trace.unwrap_or_else(T::one);
         let mut factor = Vec::with_capacity(self.external_dimension());

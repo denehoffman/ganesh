@@ -1,7 +1,11 @@
 use ganesh::{
+    algorithms::gradient::{LBFGSBConfig, LBFGSBErrorMode, LBFGSB},
     core::EvaluationBudget,
     error::GaneshError,
-    traits::{AffineMap, CostFunction, Gradient, GradientHessian, ValueGradientHessian},
+    traits::{
+        AffineMap, Algorithm, CostFunction, Gradient, GradientHessian, NormalizedCholesky,
+        StopReason, Transform, ValueGradientHessian, ValueGradientObjective,
+    },
     LinearAlgebra, Matrix, NalgebraProvider, Vector,
 };
 use std::cell::RefCell;
@@ -69,6 +73,104 @@ fn affine_operations_check_geometry() {
     assert!(map.pullback_gradient(&[6.0, 18.0].into()).is_err());
     assert!(map.pullback_hessian(&Matrix::zeros(2, 3)).is_err());
     assert!(map.pullback_hessian(&Matrix::zeros(3, 2)).is_err());
+}
+
+#[test]
+fn checked_inverse_can_choose_one_of_several_preimages() {
+    let map =
+        AffineMap::<f64, NalgebraProvider>::new(Matrix::from_vec(1, 2, vec![1.0, -1.0]), [3.0])
+            .unwrap();
+    let output = [2.0].into();
+    assert!(map.to_internal(&output).is_err());
+
+    let map = map.with_inverse(|x| Ok([4.0, 7.0 - x.get(0)].into()));
+    let internal = map.to_internal(&output).unwrap();
+    assert_eq!(internal, [4.0, 5.0].into());
+    assert_eq!(map.try_to_external(&internal).unwrap(), output);
+    assert!(map.try_to_external(&output).is_err());
+    assert!(map.to_internal(&[1.0, 2.0].into()).is_err());
+    assert!(map.to_internal(&[f64::NAN].into()).is_err());
+}
+
+#[test]
+fn checked_inverse_rejects_invalid_callback_outputs() {
+    let map =
+        AffineMap::<f64, NalgebraProvider>::new(Matrix::from_vec(1, 2, vec![1.0, -1.0]), [3.0])
+            .unwrap();
+    let output = [2.0].into();
+    for invalid in [vec![1.0], vec![f64::INFINITY, 1.0], vec![1.0, 1.0]] {
+        let invalid = Vector::from_vec(invalid);
+        let map = map.clone().with_inverse(move |_| Ok(invalid.clone()));
+        assert!(matches!(
+            map.to_internal(&output),
+            Err(GaneshError::ConfigError(_))
+        ));
+    }
+    let map = map.with_inverse(|_| Err(GaneshError::NumericalError("inverse failed".into())));
+    assert!(matches!(
+        map.to_internal(&output),
+        Err(GaneshError::NumericalError(message)) if message == "inverse failed"
+    ));
+}
+
+#[test]
+fn inverse_round_trip_checks_use_the_scale_of_each_affine_row() {
+    let cancellation =
+        AffineMap::<f64, NalgebraProvider>::new(Matrix::from_vec(1, 1, vec![3.0]), [-0.3])
+            .unwrap()
+            .with_inverse(|_| Ok([0.1].into()));
+    assert!(cancellation.to_internal(&[0.0].into()).is_ok());
+
+    let tiny = AffineMap::<f32, NalgebraProvider>::new(Matrix::from_vec(1, 1, vec![1e-12]), [0.0])
+        .unwrap()
+        .with_inverse(|_| Ok([0.0].into()));
+    assert!(tiny.to_internal(&[1e-12].into()).is_err());
+}
+
+#[test]
+fn chained_readout_can_refit_from_the_previous_external_result() {
+    let chart = NormalizedCholesky::symmetric_with_trace(&[2], 1.0).unwrap();
+    let readout = AffineMap::new(
+        Matrix::from_vec(2, 3, vec![0.0, 1.0, 0.0, 1.0, 0.0, 0.0]),
+        [0.0, 0.0],
+    )
+    .unwrap()
+    .with_inverse(|x| Ok([x.get(1), x.get(0), 1.0 - x.get(1)].into()));
+    let chain = chart.then(readout);
+    let config = || {
+        LBFGSBConfig::<f64>::default()
+            .with_transform(chain.clone())
+            .unwrap()
+            .with_error_mode(LBFGSBErrorMode::Skip)
+    };
+    let objective = ValueGradientObjective::new(|x: &Vector, target: &Vector| {
+        let residual = x.sub(target);
+        (residual.dot(&residual), residual.scale(2.0))
+    });
+    let target: Vector = [0.08, 0.6].into();
+    let mut solver = LBFGSB::default();
+    let fit = solver
+        .process_with_default_callbacks(&objective, &target, [0.0, 0.5], config())
+        .unwrap();
+    assert!(fit.message.success(), "{}", fit.message);
+    assert!(fit.x.sub(&target).norm() < 1e-5);
+
+    let new_target: Vector = [-0.04, 0.45].into();
+    let refit = solver
+        .process_with_default_callbacks(&objective, &new_target, fit.x.clone(), config())
+        .unwrap();
+    assert!(refit.message.success(), "{}", refit.message);
+    assert!(refit.x0.sub(&fit.x).norm() < 1e-14);
+    assert!(refit.x.sub(&new_target).norm() < 1e-5);
+
+    let invalid = solver
+        .process_with_default_callbacks(&objective, &target, [0.6, 0.5], config())
+        .unwrap();
+    assert_eq!(
+        invalid.message.stop_reason(),
+        Some(StopReason::InvalidInitialization)
+    );
+    assert_eq!(invalid.evals.f(), 0);
 }
 
 #[derive(Default)]

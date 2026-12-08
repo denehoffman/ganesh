@@ -90,7 +90,7 @@ pub trait PreparedTransform<T: RealScalar, B: LinearAlgebra<T>> {
     fn add_weighted_component_hessians(&self, weights: &Vector<T, B>, hessian: &mut Matrix<T, B>);
 }
 
-fn pullback_hessian_with_jacobian<T: RealScalar, B: LinearAlgebra<T>>(
+pub(super) fn pullback_hessian_with_jacobian<T: RealScalar, B: LinearAlgebra<T>>(
     jacobian: &Matrix<T, B>,
     external_hessian: &Matrix<T, B>,
 ) -> Matrix<T, B> {
@@ -149,7 +149,7 @@ fn pullback_coordinate_hessian<T: RealScalar, B: LinearAlgebra<T>>(
 ///
 /// Transformed solvers work in internal coordinates, then convert to external coordinates for
 /// user callbacks and results. You can compose maps in application order with [`Self::then`]
-/// and use [`Self::try_to_internal`] or [`Self::try_to_external`] for checked conversions.
+/// and use [`Self::to_internal`] or [`Self::try_to_external`] for checked conversions.
 pub trait Transform<T, B>: Send + Sync
 where
     T: RealScalar,
@@ -170,29 +170,33 @@ where
     }
 
     /// Convert internal coordinates to user-facing external coordinates.
+    ///
+    /// Solvers use this method on internal points after initialization. Call
+    /// [`Self::try_to_external`] to validate a point supplied by a caller.
+    ///
+    /// # Panics
+    /// Implementations may panic for incompatible dimensions.
     fn to_external(&self, internal: &Vector<T, B>) -> Vector<T, B>;
 
-    /// Convert external coordinates to internal coordinates.
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B>;
+    /// Convert external coordinates to internal coordinates with geometry checks.
+    ///
+    /// # Errors
+    /// Returns an error if the transform cannot invert the supplied point. The default
+    /// implementation returns a configuration error for transforms without an inverse.
+    fn to_internal(&self, _external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        Err(GaneshError::ConfigError(
+            "this transform does not provide an inverse".into(),
+        ))
+    }
 
     /// Convert internal coordinates to external coordinates with geometry checks.
     ///
     /// Custom transforms with dimensional restrictions should override this method.
     ///
     /// # Errors
-    /// Returns a configuration error for incompatible input dimensions.
+    /// Returns an error for dimensions or values rejected by the transform.
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         Ok(self.to_external(internal))
-    }
-
-    /// Convert external coordinates to internal coordinates with geometry checks.
-    ///
-    /// Custom transforms with dimensional restrictions should override this method.
-    ///
-    /// # Errors
-    /// Returns a configuration error for incompatible input dimensions.
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        Ok(self.to_internal(external))
     }
 
     /// Jacobian of `to_external` at `internal`.
@@ -306,16 +310,12 @@ where
         (**self).to_external(internal)
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         (**self).to_internal(external)
     }
 
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         (**self).try_to_external(internal)
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        (**self).try_to_internal(external)
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -391,18 +391,14 @@ where
         self.outer.to_external(&self.inner.to_external(internal))
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        self.inner.to_internal(&self.outer.to_internal(external))
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        let intermediate = self.outer.to_internal(external)?;
+        self.inner.to_internal(&intermediate)
     }
 
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         let intermediate = self.inner.try_to_external(internal)?;
         self.outer.try_to_external(&intermediate)
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        let intermediate = self.outer.try_to_internal(external)?;
-        self.inner.try_to_internal(&intermediate)
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -482,8 +478,8 @@ where
         internal.clone()
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        external.clone()
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        Ok(external.clone())
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -604,18 +600,14 @@ where
         self.canonicalize(internal)
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        self.canonicalize(external)
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("periodic transform", external.len(), self.intervals.len())?;
+        Ok(self.canonicalize(external))
     }
 
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         check_dimension("periodic transform", internal.len(), self.intervals.len())?;
         Ok(self.to_external(internal))
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        check_dimension("periodic transform", external.len(), self.intervals.len())?;
-        Ok(self.to_internal(external))
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -939,30 +931,21 @@ where
         )
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        assert_eq!(
-            external.len(),
-            self.bounds.len(),
-            "bounds dimension mismatch"
-        );
-        Vector::from_vec(
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("bounds transform", external.len(), self.bounds.len())?;
+        Ok(Vector::from_vec(
             self.bounds
                 .iter()
                 .copied()
                 .enumerate()
                 .map(|(index, bound)| Self::internal_component(bound, external.get(index)))
                 .collect(),
-        )
+        ))
     }
 
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         check_dimension("bounds transform", internal.len(), self.bounds.len())?;
         Ok(self.to_external(internal))
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        check_dimension("bounds transform", external.len(), self.bounds.len())?;
-        Ok(self.to_internal(external))
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -1167,22 +1150,18 @@ where
         )
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        Vector::from_vec(
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        check_dimension("scale transform", external.len(), self.multipliers.len())?;
+        Ok(Vector::from_vec(
             (0..external.len())
                 .map(|index| external.get(index) * self.multipliers.get(index))
                 .collect(),
-        )
+        ))
     }
 
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         check_dimension("scale transform", internal.len(), self.multipliers.len())?;
         Ok(self.to_external(internal))
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        check_dimension("scale transform", external.len(), self.multipliers.len())?;
-        Ok(self.to_internal(external))
     }
 
     fn to_external_jacobian(&self, internal: &Vector<T, B>) -> Matrix<T, B> {
@@ -1314,22 +1293,14 @@ where
         Self { problem, transform }
     }
 
-    /// Convert external coordinates to the algorithm's internal coordinates.
-    pub fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        self.transform.map_or_else(
-            || external.clone(),
-            |transform| transform.to_internal(external),
-        )
-    }
-
-    /// Convert external coordinates with the transform's geometry checks.
+    /// Convert external coordinates to internal coordinates with the transform's geometry checks.
     ///
     /// # Errors
-    /// Returns a configuration error for input dimensions rejected by the transform.
-    pub fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+    /// Propagates any error from the transform's inverse.
+    pub fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         self.transform.map_or_else(
             || Ok(external.clone()),
-            |transform| transform.try_to_internal(external),
+            |transform| transform.to_internal(external),
         )
     }
 
@@ -1339,7 +1310,7 @@ where
                 "the initial point must have at least one coordinate".into(),
             ));
         }
-        let internal = self.try_to_internal(external)?;
+        let internal = self.to_internal(external)?;
         if internal.is_empty() {
             return Err(GaneshError::ConfigError(
                 "the transformed initial point must have at least one coordinate".into(),
@@ -1670,8 +1641,8 @@ mod tests {
             [x, x * x].into()
         }
 
-        fn to_internal(&self, external: &Vector<f64>) -> Vector<f64> {
-            [external.get(0)].into()
+        fn to_internal(&self, external: &Vector<f64>) -> GaneshResult<Vector<f64>> {
+            Ok([external.get(0)].into())
         }
 
         fn to_external_jacobian(&self, internal: &Vector<f64>) -> Matrix<f64> {
@@ -1807,7 +1778,7 @@ mod tests {
             ParabolicEmbedding.to_external(internal)
         }
 
-        fn to_internal(&self, external: &Vector) -> Vector {
+        fn to_internal(&self, external: &Vector) -> GaneshResult<Vector> {
             ParabolicEmbedding.to_internal(external)
         }
 
@@ -1946,7 +1917,7 @@ mod tests {
         let transform =
             ScaleTransform::<f32, NalgebraProvider>::from_parameter_scales([2.0, 0.5]).unwrap();
         let external = Vector::from_vec(vec![4.0, 3.0]);
-        let internal = transform.to_internal(&external);
+        let internal = transform.to_internal(&external).unwrap();
         assert_eq!(internal.to_vec(), vec![2.0, 6.0]);
         assert_eq!(transform.to_external(&internal), external);
     }
@@ -1967,7 +1938,7 @@ mod tests {
             .unwrap();
         let bounds = transform.internal_bounds().unwrap();
         let external = Vector::from_vec(vec![lower, lower, -lower]);
-        let internal = transform.to_internal(&external);
+        let internal = transform.to_internal(&external).unwrap();
         assert_eq!(internal.to_vec(), [bounds[0].0, bounds[1].1, bounds[2].1]);
         assert_eq!(
             plain.to_external(&internal).get(0).to_bits(),
@@ -1983,11 +1954,9 @@ mod tests {
         let other_edge = Vector::from_vec(vec![bounds[0].0, bounds[1].0, bounds[2].1]);
         assert_eq!(transform.to_external(&other_edge).get(1), upper);
 
-        let outside = transform.to_internal(&Vector::from_vec(vec![
-            lower / 2.0,
-            lower / 2.0,
-            -lower / 2.0,
-        ]));
+        let outside = transform
+            .to_internal(&[lower / 2.0, lower / 2.0, -lower / 2.0].into())
+            .unwrap();
         let converted = transform.to_external(&outside);
         assert_eq!(converted, plain.to_external(&outside));
         assert!(converted.get(0) < lower);
@@ -2017,7 +1986,7 @@ mod tests {
         ])
         .unwrap();
         let external = Vector::from_vec(vec![0.25, 1.5, 1.0, -2.0]);
-        let internal = bounds.to_internal(&external);
+        let internal = bounds.to_internal(&external).unwrap();
         let roundtrip = bounds.to_external(&internal);
         for index in 0..external.len() {
             assert!((roundtrip.get(index) - external.get(index)).abs() < 1e-12);
@@ -2037,7 +2006,7 @@ mod tests {
         assert!((wrapped.get(0) + std::f64::consts::PI).abs() < 1e-12);
         assert_eq!(wrapped.get(1), -4.5);
         assert_eq!(wrapped.get(2), 15.0);
-        assert_eq!(transform.to_internal(&wrapped), wrapped);
+        assert_eq!(transform.to_internal(&wrapped).unwrap(), wrapped);
         assert_eq!(transform.to_external_jacobian(&values), Matrix::identity(3));
         assert_eq!(
             transform.to_external_component_hessian(0, &values),
@@ -2104,7 +2073,7 @@ mod tests {
         let chain = inner.then(outer);
         let x = Vector::from_vec(vec![0.35, -0.8]);
         let external = chain.to_external(&x);
-        let roundtrip = chain.to_internal(&external);
+        let roundtrip = chain.to_internal(&external).unwrap();
         for index in 0..x.len() {
             assert!((roundtrip.get(index) - x.get(index)).abs() < 1e-12);
         }

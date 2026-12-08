@@ -3,6 +3,7 @@ use std::{cell::Cell, convert::Infallible};
 use ganesh::{
     algorithms::mcmc::{AIESConfig, AIESInit, ESSConfig, ESSInit, EnsembleStatus, AIES, ESS},
     core::{Callbacks, MCMCSummary, MaxSteps},
+    error::GaneshResult,
     traits::{Algorithm, IdentityTransform, LogDensity, StatusType, Transform},
     Bounds, Matrix, NalgebraProvider, Vector,
 };
@@ -95,8 +96,8 @@ impl Transform<f64, NalgebraProvider> for RaggedOutput {
         internal.clone()
     }
 
-    fn to_internal(&self, external: &Vector) -> Vector {
-        external.clone()
+    fn to_internal(&self, external: &Vector) -> GaneshResult<Vector> {
+        Ok(external.clone())
     }
 
     fn to_external_jacobian(&self, internal: &Vector) -> Matrix {

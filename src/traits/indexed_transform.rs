@@ -165,23 +165,15 @@ where
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    fn to_internal(&self, external: &Vector<T, B>) -> Vector<T, B> {
-        self.external
-            .map(external, &self.internal, |part| {
-                Ok(self.transform.to_internal(part))
-            })
-            .unwrap_or_else(|error| panic!("{error}"))
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        self.external.map(external, &self.internal, |part| {
+            self.transform.to_internal(part)
+        })
     }
 
     fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         self.internal.map(internal, &self.external, |part| {
             self.transform.try_to_external(part)
-        })
-    }
-
-    fn try_to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
-        self.external.map(external, &self.internal, |part| {
-            self.transform.try_to_internal(part)
         })
     }
 

@@ -8,10 +8,10 @@ use ganesh::{
         particles::{PSOConfig, PSO},
     },
     core::{Callbacks, MaxSteps, MinimizationSummary, Uncertainty, UncertaintyFailure},
-    error::GaneshError,
+    error::{GaneshError, GaneshResult},
     traits::{
-        Algorithm, Bounds, CheckpointableAlgorithm, CostFunction, Gradient, PeriodicTransform,
-        StatusType, Transform,
+        Algorithm, Bounds, CheckpointableAlgorithm, CostFunction, Gradient, NormalizedCholesky,
+        PeriodicTransform, StatusType, Transform,
     },
     Matrix, NalgebraProvider, ScaleTransform, Vector,
 };
@@ -257,6 +257,19 @@ fn pso_rejects_uniform_initialization_dimension_mismatch() {
 }
 
 #[test]
+fn pso_rejects_uniform_initial_points_outside_the_transform_domain() {
+    let problem = CountedQuadratic::default();
+    let config = PSOConfig::default()
+        .with_transform(NormalizedCholesky::symmetric(&[2]).unwrap())
+        .with_uniform_initialization([(-2.0, -1.0), (0.0, 0.1), (1.0, 2.0)])
+        .unwrap();
+    let fit = PSO::<f64>::default()
+        .process_with_default_callbacks(&problem, &(), [1.0, 0.0, 1.0], config)
+        .unwrap();
+    assert_rejected(&problem, &fit, "positive definite");
+}
+
+#[test]
 fn fixed_step_minimizers_return_initialization_errors() {
     let problem = CountedQuadratic::default();
     let de = DifferentialEvolution::<f64>::default().run_steps(
@@ -309,13 +322,13 @@ fn checked_transforms_validate_each_stage() {
     let short = Vector::zeros(0);
     let long = [1.0, 2.0].into();
     for point in [&short, &long] {
-        assert!(scale.try_to_internal(point).is_err());
+        assert!(scale.to_internal(point).is_err());
         assert!(scale.try_to_external(point).is_err());
     }
     let periodic =
         PeriodicTransform::<f64, NalgebraProvider>::new([Some((0.0, 2.0)), None]).unwrap();
     let chain: Box<dyn Transform<f64, NalgebraProvider>> = Box::new(scale.then(periodic));
-    assert!(chain.try_to_internal(&long).is_err());
+    assert!(chain.to_internal(&long).is_err());
     assert!(chain.try_to_external(&[1.0].into()).is_err());
 }
 
@@ -326,8 +339,8 @@ impl Transform<f64, NalgebraProvider> for EmbeddedLine {
         [internal.get(0), 0.0].into()
     }
 
-    fn to_internal(&self, external: &Vector) -> Vector {
-        [external.get(0)].into()
+    fn to_internal(&self, external: &Vector) -> GaneshResult<Vector> {
+        Ok([external.get(0)].into())
     }
 
     fn to_external_jacobian(&self, _: &Vector) -> Matrix {
@@ -368,6 +381,25 @@ fn native_bounds_and_simplex_size_follow_the_internal_dimension() {
         .unwrap();
     assert_eq!(fit.evals.f(), 2);
     assert_eq!(fit.fx, 1.0);
+}
+
+#[test]
+fn pso_uniform_bounds_follow_the_external_dimension() {
+    let config = PSOConfig::default()
+        .with_transform(EmbeddedLine)
+        .with_uniform_initialization([(-1.0, 1.0), (-1.0, 1.0)])
+        .unwrap();
+    let fit = PSO::<f64>::default()
+        .process(
+            &CountedQuadratic::default(),
+            &(),
+            [0.0, 0.0],
+            config,
+            Callbacks::empty().with_terminator(MaxSteps(0)),
+        )
+        .unwrap();
+    assert_eq!(fit.evals.f(), 20);
+    assert_eq!(fit.x.get(1), 0.0);
 }
 
 #[test]

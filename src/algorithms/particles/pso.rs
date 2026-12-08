@@ -392,7 +392,7 @@ where
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
         let center = transformed.initial_position(init).and_then(|center| {
             if let SwarmPositionInitializer::Uniform { bounds } = &config.position_initializer {
-                check_dimension("uniform swarm bounds", bounds.len(), center.len())?;
+                check_dimension("uniform swarm bounds", bounds.len(), init.len())?;
             }
             Ok(center)
         });
@@ -433,7 +433,20 @@ where
                             })
                             .collect(),
                     );
-                    transformed.to_internal(&external)
+                    let internal = transformed.to_internal(&external).and_then(|internal| {
+                        check_dimension("uniform swarm point", internal.len(), dimension)?;
+                        Ok(internal)
+                    });
+                    match internal {
+                        Ok(internal) => internal,
+                        Err(error) => {
+                            self.swarm.clear();
+                            self.global_best_x = center;
+                            self.global_best_fx = T::infinity();
+                            status.reject_initial_geometry(init, error);
+                            return Ok(());
+                        }
+                    }
                 }
             };
             let fx = match transformed.evaluate(&x, args) {

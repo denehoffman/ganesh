@@ -18,7 +18,7 @@ fn check_block_roundtrip<T: RealScalar, B: SymmetricEigen<T>>() {
     for (actual, expected) in matrix.to_vec().into_iter().zip([1.0, -0.3, 0.4, 1.25, 1.0]) {
         assert!((actual - T::literal(expected / 3.25)).abs() <= tolerance);
     }
-    let roundtrip = chart.try_to_internal(&matrix).unwrap();
+    let roundtrip = chart.to_internal(&matrix).unwrap();
     assert!(roundtrip.sub(&coordinates).norm() <= tolerance);
     let expected_eigenvalue = (2.25 - 1.0625_f64.sqrt()) / 6.5;
     assert!(
@@ -33,7 +33,7 @@ fn check_block_roundtrip<T: RealScalar, B: SymmetricEigen<T>>() {
             .map(T::literal)
             .collect(),
     );
-    let coordinates = cone.try_to_internal(&boundary).unwrap();
+    let coordinates = cone.to_internal(&boundary).unwrap();
     assert_eq!(coordinates.len(), chart.internal_dimension());
     assert!(cone.to_external(&coordinates).sub(&boundary).norm() <= tolerance);
     assert!(cone.minimum_eigenvalue(&boundary).unwrap().abs() <= tolerance);
@@ -45,7 +45,7 @@ fn check_block_roundtrip<T: RealScalar, B: SymmetricEigen<T>>() {
             .map(T::literal)
             .collect(),
     );
-    let coordinates = free.try_to_internal(&matrix).unwrap();
+    let coordinates = free.to_internal(&matrix).unwrap();
     assert_eq!(coordinates.len(), matrix.len());
     assert!(free.to_external(&coordinates).sub(&matrix).norm() <= T::literal(4.0) * tolerance);
     assert!(free.log_abs_det_jacobian(&coordinates).unwrap().is_finite());
@@ -90,6 +90,14 @@ fn analytic_pullbacks_agree_with_differences_of_a_hermitian_readout() {
             &[-0.2, 0.35, -0.3, 0.4, 0.2, 0.23, -0.17, 0.54, 0.33, -0.35].into(),
         );
     }
+
+    let chart = NormalizedCholesky::symmetric_with_trace(&[2], 1.0).unwrap();
+    let readout = AffineMap::new(
+        Matrix::from_vec(2, 3, vec![0.0, 1.0, 0.0, 1.0, 0.0, -1.0]),
+        [0.1, 0.0],
+    )
+    .unwrap();
+    check_pullbacks(&chart.then(readout), &[0.25, -0.4].into());
 }
 
 #[test]
@@ -119,7 +127,7 @@ fn free_trace_log_jacobian_matches_the_real_and_hermitian_determinants() {
 fn free_trace_cone_can_recover_a_singular_covariance_of_arbitrary_scale() {
     let cone = NormalizedCholesky::symmetric_semidefinite(&[2]).unwrap();
     let matrix: Vector = [4.0, 6.0, 9.0].into();
-    let coordinates = cone.try_to_internal(&matrix).unwrap();
+    let coordinates = cone.to_internal(&matrix).unwrap();
     assert_eq!(cone.to_external(&coordinates), matrix);
     assert_eq!(cone.log_abs_det_jacobian(&coordinates), None);
 }
@@ -135,7 +143,7 @@ fn covariance_transform_gathers_noncontiguous_indices_in_order() {
         physical.to_vec(),
         vec![1.2, packed.get(1), 2.3, packed.get(0), packed.get(2)]
     );
-    assert!(chart.try_to_internal(&physical).unwrap().sub(&point).norm() < 1e-14);
+    assert!(chart.to_internal(&physical).unwrap().sub(&point).norm() < 1e-14);
     let expected = (4.0_f64).ln() + 3.0 * 0.5 - 2.0 * 0.1;
     assert!((chart.log_abs_det_jacobian(&point).unwrap() - expected).abs() < 1e-14);
     let weights: Vector = [-1.0, 0.5, 0.4, -0.2, 0.8].into();
@@ -147,7 +155,7 @@ fn covariance_transform_gathers_noncontiguous_indices_in_order() {
             .norm()
             < 1e-14
     );
-    assert!(chart.try_to_internal(&Vector::<f64>::from([0.0])).is_err());
+    assert!(chart.to_internal(&Vector::<f64>::from([0.0])).is_err());
     assert!(IndexedTransform::new([1, 1], covariance).is_err());
 }
 
@@ -162,7 +170,7 @@ fn indexed_transform_supports_a_rectangular_covariance_block() {
         physical.to_vec(),
         vec![packed.get(2), packed.get(0), 5.0, packed.get(1)]
     );
-    assert!(chart.try_to_internal(&physical).unwrap().sub(&point).norm() < 1e-14);
+    assert!(chart.to_internal(&physical).unwrap().sub(&point).norm() < 1e-14);
     assert!(chart.log_abs_det_jacobian(&point).is_none());
 
     let weights: Vector = [0.4, -0.7, 0.5, -0.2].into();
@@ -186,9 +194,10 @@ fn indexed_transform_supports_a_rectangular_covariance_block() {
     }
 }
 
-fn check_pullbacks(chart: &NormalizedCholesky, coordinates: &Vector) {
-    let weights: Vector = [0.5, 0.99, -0.8, 0.7, -0.9, 0.3, 0.2, 0.4, -0.6, -0.1].into();
+fn check_pullbacks(chart: &dyn Transform<f64, NalgebraProvider>, coordinates: &Vector) {
     let jacobian = chart.to_external_jacobian(coordinates);
+    let weights = [0.5, 0.99, -0.8, 0.7, -0.9, 0.3, 0.2, 0.4, -0.6, -0.1];
+    let weights = Vector::from_vec(weights[..jacobian.rows()].to_vec());
     let gradient = chart.pullback_gradient(coordinates, &weights);
     assert!(gradient.sub(&jacobian.transpose_mul_vec(&weights)).norm() < 1e-14);
     let mut hessian = Matrix::zeros(coordinates.len(), coordinates.len());
@@ -292,7 +301,7 @@ fn optimizer_approaches_the_known_rank_one_optimum() {
     let boundary: Vector = [0.5, 0.5, 0.5].into();
     assert!(chart.minimum_eigenvalue(&boundary).unwrap().abs() < 1e-14);
     assert!(matches!(
-        chart.try_to_internal(&boundary),
+        chart.to_internal(&boundary),
         Err(GaneshError::ConfigError(_))
     ));
 }
@@ -313,7 +322,7 @@ fn lbfgsb_can_start_on_the_semidefinite_boundary_and_rotate_a_rank_one_matrix() 
     assert!((result.fx + 0.5).abs() < 1e-5);
     assert!(chart.minimum_eigenvalue(&result.x).unwrap().abs() < 1e-5);
     for boundary in [Vector::<f64>::from([1.0, 0.0, 0.0]), [0.0, 0.0, 1.0].into()] {
-        let coordinates = chart.try_to_internal(&boundary).unwrap();
+        let coordinates = chart.to_internal(&boundary).unwrap();
         assert!(coordinates.all_finite());
         assert_eq!(chart.to_external(&coordinates), boundary);
     }
@@ -322,7 +331,7 @@ fn lbfgsb_can_start_on_the_semidefinite_boundary_and_rotate_a_rank_one_matrix() 
         [0.5, -1.0, 0.5].into(),
     ] {
         assert!(matches!(
-            chart.try_to_internal(&indefinite),
+            chart.to_internal(&indefinite),
             Err(GaneshError::ConfigError(_))
         ));
     }
@@ -339,7 +348,7 @@ fn checked_conversion_keeps_extreme_steps_finite_and_rejects_bad_geometry() {
     assert!((mapped.get(1) / (1e300_f64.ln() - 1000.0).exp() - 1.0).abs() < 1e-14);
     assert!(chart.try_to_external(&Vector::<f64>::from([0.0])).is_err());
     assert!(chart
-        .try_to_internal(&Vector::<f64>::from([0.0, 0.0, 0.0]))
+        .to_internal(&Vector::<f64>::from([0.0, 0.0, 0.0]))
         .is_err());
     assert!(NormalizedCholesky::symmetric_with_trace(&[usize::MAX], 1.0).is_err());
 }

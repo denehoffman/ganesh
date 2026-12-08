@@ -1,22 +1,40 @@
-//! Forward-only affine parameter maps and projected objectives.
+//! Affine parameter maps and projected objectives.
 
 use super::{
-    transform::check_dimension, CostFunction, Gradient, GradientHessian, ValueGradientHessian,
+    transform::{check_dimension, pullback_hessian_with_jacobian},
+    CostFunction, Gradient, GradientHessian, Transform, ValueGradientHessian,
 };
 use crate::{
     error::{GaneshError, GaneshResult},
     LinearAlgebra, Matrix, NalgebraProvider, RealScalar, Vector,
 };
+use std::{fmt, sync::Arc};
+
+type AffineInverse<T, B> = dyn Fn(&Vector<T, B>) -> GaneshResult<Vector<T, B>> + Send + Sync;
 
 /// A checked affine map `x = b + A y` from internal to external parameters.
 ///
 /// Each row of `A` describes an external parameter in terms of the internal coordinates.
 /// Zero rows give fixed parameters, and rows that use a common internal coordinate can tie
 /// parameters together. The matrix can be rectangular or rank deficient.
-#[derive(Clone, Debug)]
+///
+/// You can include the map in a [`Transform`] chain. To initialize from its external
+/// coordinates, supply a reverse mapping with [`Self::with_inverse`].
+#[derive(Clone)]
 pub struct AffineMap<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     linear: Matrix<T, B>,
     offset: Vector<T, B>,
+    inverse: Option<Arc<AffineInverse<T, B>>>,
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> fmt::Debug for AffineMap<T, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AffineMap")
+            .field("linear", &self.linear)
+            .field("offset", &self.offset)
+            .field("has_inverse", &self.inverse.is_some())
+            .finish()
+    }
 }
 
 impl<T: RealScalar, B: LinearAlgebra<T>> AffineMap<T, B> {
@@ -41,15 +59,54 @@ impl<T: RealScalar, B: LinearAlgebra<T>> AffineMap<T, B> {
                 "affine coefficients and offsets must be finite".into(),
             ));
         }
-        Ok(Self { linear, offset })
+        Ok(Self {
+            linear,
+            offset,
+            inverse: None,
+        })
     }
 
-    /// The number of internal solver coordinates.
+    /// Supply a reverse mapping for a starting point in the map's external coordinates.
+    ///
+    /// The callback can recover a unique input or choose one of several inputs with the same
+    /// output. When the map is part of a chain, the preceding transform checks that it can
+    /// initialize from the chosen input. This choice only affects initialization.
+    ///
+    /// ```
+    /// use ganesh::{
+    ///     algorithms::gradient::{LBFGSBConfig, LBFGSBErrorMode, LBFGSB},
+    ///     traits::{AffineMap, Algorithm, NormalizedCholesky, Transform, ValueGradientObjective},
+    ///     Matrix, Vector,
+    /// };
+    ///
+    /// let chart = NormalizedCholesky::symmetric_with_trace(&[2], 1.0)?;
+    /// let readout = AffineMap::new(Matrix::from_vec(1, 3, vec![0.0, 1.0, 0.0]), [0.1])?
+    ///     .with_inverse(|x| Ok([0.5, x.get(0) - 0.1, 0.5].into()));
+    /// let objective = ValueGradientObjective::new(|x: &Vector, _: &()| {
+    ///     let residual = x.get(0) - 0.18;
+    ///     (residual * residual, [2.0 * residual].into())
+    /// });
+    /// let config = LBFGSBConfig::<f64>::default()
+    ///     .with_transform(chart.then(readout))?
+    ///     .with_error_mode(LBFGSBErrorMode::Skip);
+    /// let fit = LBFGSB::default().process_with_default_callbacks(&objective, &(), [0.10], config)?;
+    /// assert!((fit.x.get(0) - 0.18).abs() < 1e-5);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn with_inverse<F>(mut self, inverse: F) -> Self
+    where
+        F: Fn(&Vector<T, B>) -> GaneshResult<Vector<T, B>> + Send + Sync + 'static,
+    {
+        self.inverse = Some(Arc::new(inverse));
+        self
+    }
+
+    /// The number of input coordinates to the map.
     pub fn internal_dimension(&self) -> usize {
         self.linear.cols()
     }
 
-    /// The number of external objective coordinates.
+    /// The number of output coordinates from the map.
     pub fn external_dimension(&self) -> usize {
         self.linear.rows()
     }
@@ -60,9 +117,68 @@ impl<T: RealScalar, B: LinearAlgebra<T>> AffineMap<T, B> {
     /// Returns a configuration error for an incompatible internal dimension.
     pub fn to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
         check_dimension("an affine map", internal.len(), self.internal_dimension())?;
+        Ok(self.map_point(internal))
+    }
+
+    /// Recover internal coordinates using the supplied reverse mapping.
+    ///
+    /// # Errors
+    /// Returns an error if the inverse is unavailable, if the callback fails, or if either
+    /// point has incompatible dimensions or nonfinite coordinates. The forward map must
+    /// reproduce the requested point within floating-point roundoff.
+    pub fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        let inverse = self.inverse.as_ref().ok_or_else(|| {
+            GaneshError::ConfigError("this affine map does not provide an inverse".into())
+        })?;
+        check_dimension(
+            "an affine inverse",
+            external.len(),
+            self.external_dimension(),
+        )?;
+        if !external.all_finite() {
+            return Err(GaneshError::ConfigError(
+                "affine inverse input coordinates must be finite".into(),
+            ));
+        }
+
+        let internal = inverse(external)?;
+        check_dimension(
+            "an affine inverse result",
+            internal.len(),
+            self.internal_dimension(),
+        )?;
+        if !internal.all_finite() {
+            return Err(GaneshError::ConfigError(
+                "affine inverse result coordinates must be finite".into(),
+            ));
+        }
+        let mapped = self.map_point(&internal);
+        if !mapped.all_finite() {
+            return Err(GaneshError::NumericalError(
+                "affine inverse result maps to nonfinite coordinates".into(),
+            ));
+        }
+
+        let roundoff = T::literal(32.0) * T::epsilon();
+        for row in 0..mapped.len() {
+            // Compare on the scale of the affine terms, including terms that cancel.
+            let tolerance = (0..internal.len())
+                .fold(roundoff * self.offset.get(row).abs(), |tol, col| {
+                    tol + roundoff * (self.linear.get(row, col) * internal.get(col)).abs()
+                });
+            if !tolerance.is_finite() || (mapped.get(row) - external.get(row)).abs() > tolerance {
+                return Err(GaneshError::ConfigError(format!(
+                    "affine inverse result does not reproduce external coordinate {row}"
+                )));
+            }
+        }
+        Ok(internal)
+    }
+
+    fn map_point(&self, internal: &Vector<T, B>) -> Vector<T, B> {
         let mut external = self.linear.mul_vec(internal);
         external.add_scaled_mut(&self.offset, T::one());
-        Ok(external)
+        external
     }
 
     /// Convert the external gradient `g` to the internal gradient `Aᵀ g`.
@@ -87,11 +203,7 @@ impl<T: RealScalar, B: LinearAlgebra<T>> AffineMap<T, B> {
         let dimension = self.external_dimension();
         check_dimension("external Hessian rows", hessian.rows(), dimension)?;
         check_dimension("external Hessian columns", hessian.cols(), dimension)?;
-        Ok(self
-            .linear
-            .transpose()
-            .mul_mat(hessian)
-            .mul_mat(&self.linear))
+        Ok(pullback_hessian_with_jacobian(&self.linear, hessian))
     }
 
     /// Wrap an external-coordinate objective so it can be minimized in internal coordinates.
@@ -116,8 +228,63 @@ impl<T: RealScalar, B: LinearAlgebra<T>> AffineMap<T, B> {
     /// assert!((external.get(1) - 0.5).abs() < 1e-5);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    ///
+    /// If the input to the affine map is constrained by a nonlinear chart, you can use the
+    /// chart as the solver's transform. Pass a starting point in the chart's external
+    /// coordinates. The fit and its uncertainty use those coordinates, and you can apply
+    /// the affine map to `fit.x` to recover the objective's coordinates.
+    ///
+    /// To initialize and report in the affine map's output coordinates, compose the chart
+    /// with this map and supply a reverse mapping with [`Self::with_inverse`].
     pub const fn project<'a, P: ?Sized>(&'a self, problem: &'a P) -> AffineObjective<'a, P, T, B> {
         AffineObjective { map: self, problem }
+    }
+}
+
+impl<T: RealScalar, B: LinearAlgebra<T>> Transform<T, B> for AffineMap<T, B> {
+    fn to_external(&self, internal: &Vector<T, B>) -> Vector<T, B> {
+        self.map_point(internal)
+    }
+
+    fn try_to_external(&self, internal: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        Self::to_external(self, internal)
+    }
+
+    fn to_internal(&self, external: &Vector<T, B>) -> GaneshResult<Vector<T, B>> {
+        Self::to_internal(self, external)
+    }
+
+    fn to_external_jacobian(&self, _internal: &Vector<T, B>) -> Matrix<T, B> {
+        self.linear.clone()
+    }
+
+    fn to_external_component_hessian(
+        &self,
+        _component: usize,
+        _internal: &Vector<T, B>,
+    ) -> Matrix<T, B> {
+        Matrix::zeros(self.internal_dimension(), self.internal_dimension())
+    }
+
+    fn pullback_gradient(&self, _internal: &Vector<T, B>, gradient: &Vector<T, B>) -> Vector<T, B> {
+        self.linear.transpose_mul_vec(gradient)
+    }
+
+    fn pullback_hessian(
+        &self,
+        _internal: &Vector<T, B>,
+        _gradient: &Vector<T, B>,
+        hessian: &Matrix<T, B>,
+    ) -> Matrix<T, B> {
+        pullback_hessian_with_jacobian(&self.linear, hessian)
+    }
+
+    fn add_weighted_component_hessians(
+        &self,
+        _internal: &Vector<T, B>,
+        _weights: &Vector<T, B>,
+        _hessian: &mut Matrix<T, B>,
+    ) {
     }
 }
 
