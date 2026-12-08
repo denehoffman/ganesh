@@ -12,15 +12,17 @@ use std::ops::ControlFlow;
 /// The target and its user data must support shared access. For a deterministic
 /// target, successful runs agree across pool sizes. AIES uses the same random
 /// draws as serial AIES. Parallel ESS assigns each walker its own random stream
-/// before running the variable-length slice searches.
+/// and divides the sweep's remaining expansion budget among active walkers in
+/// walker order. Bracket expansion and shrink searches run in parallel, and
+/// unfinished bracket searches can use any allowance left over in the group.
 ///
 /// Each group reads the same complementary walkers until its updates finish.
 /// The next group then sees the accepted positions. If a group fails, the
 /// sampler restores the positions from the start of the sweep. The whole active
 /// group can make evaluation calls, including workers that finish after a peer
-/// fails. Results and errors are inspected in active walker order. An atomic
-/// evaluation budget remains a hard cap, with reservations arriving in worker
-/// execution order.
+/// fails. Results and errors from each batch of parallel evaluations are
+/// inspected in active walker order. An atomic evaluation budget remains a hard
+/// cap, with reservations arriving in worker execution order.
 ///
 /// ```
 /// use ganesh::{

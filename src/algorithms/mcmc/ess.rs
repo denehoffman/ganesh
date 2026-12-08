@@ -446,7 +446,7 @@ impl<T: RandomScalar> ESSMove<T> {
 pub struct ESSConfig<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     /// Initial one-dimensional slice bracket width.
     bracket_width: T,
-    /// Per-walker limits on bracket expansions and shrink evaluations.
+    /// Limit on bracket expansions per sweep and shrink evaluations per walker.
     max_shrink_steps: usize,
     /// Weighted direction moves, with the differential move used when omitted.
     moves: Option<MoveMixture<ESSMove<T>, T>>,
@@ -512,7 +512,8 @@ where
         Ok(self)
     }
 
-    /// Limit bracket expansions and shrink evaluations per walker in each ensemble step.
+    /// Set the shared bracket expansion limit per sweep and the shrink evaluation
+    /// limit for each walker.
     /// If a walker uses its shrink evaluations without finding a point in its slice,
     /// the run stops with a failed status and discards that ensemble step.
     pub fn with_max_shrink_steps(mut self, steps: usize) -> crate::error::GaneshResult<Self> {
@@ -530,7 +531,8 @@ where
         self.with_adaptive_steps(steps)
     }
 
-    /// Limit bracket expansions and shrink evaluations per walker in each ensemble step.
+    /// Set the shared bracket expansion limit per sweep and the shrink evaluation
+    /// limit for each walker.
     /// A zero limit permits no shrink evaluations and stops the run at the first step.
     #[deprecated(
         note = "Use with_max_shrink_steps for slice searches or a MaxSteps callback for ensemble steps"
@@ -655,8 +657,28 @@ pub struct ESS<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
 
 struct SliceUpdate<T: RandomScalar, B: LinearAlgebra<T>> {
     walker: WalkerUpdate<T, B>,
-    expansions: usize,
     trials: usize,
+}
+
+struct SliceBracket<T: RandomScalar, B: LinearAlgebra<T>> {
+    direction: Vector<T, B>,
+    level: T,
+    left: T,
+    right: T,
+    stepping_left: bool,
+}
+
+#[cfg(feature = "parallel")]
+struct SliceJob<T: RandomScalar, B: LinearAlgebra<T>> {
+    index: usize,
+    rng: Rng,
+    bracket: Option<SliceBracket<T, B>>,
+}
+
+#[cfg(feature = "parallel")]
+enum SliceJobResult<T: RandomScalar, B: LinearAlgebra<T>> {
+    Pending(SliceJob<T, B>),
+    Sampled(SliceUpdate<T, B>),
 }
 
 struct SliceGroup<'a, T: RandomScalar, B: LinearAlgebra<T>> {
@@ -737,29 +759,82 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> SliceGroup<'_, T, B> {
         }
     }
 
+    fn start_bracket<E>(
+        &self,
+        index: usize,
+        rng: &mut Rng,
+    ) -> Result<Option<SliceBracket<T, B>>, ProposalFailure<E>> {
+        if self.limit == 0 {
+            return Err(ProposalFailure::SliceShrinkLimit);
+        }
+        let direction = self.direction(index, rng);
+        if (0..direction.len()).all(|coordinate| direction.get(coordinate) == T::zero()) {
+            return Ok(None);
+        }
+        let level = self.group.densities[index] + super::positive_uniform::<T>(rng).ln();
+        let offset = T::random_unit(rng);
+        let left = -offset * self.width;
+        Ok(Some(SliceBracket {
+            direction,
+            level,
+            left,
+            right: left + self.width,
+            stepping_left: true,
+        }))
+    }
+
+    fn expand<E>(
+        &self,
+        index: usize,
+        bracket: &mut SliceBracket<T, B>,
+        remaining_expansions: &mut usize,
+        mut evaluate: impl FnMut(&Vector<T, B>) -> Result<T, ProposalFailure<E>>,
+    ) -> Result<bool, ProposalFailure<E>> {
+        let walker = &self.group.walkers[index];
+        while *remaining_expansions > 0 {
+            let (boundary, increment) = if bracket.stepping_left {
+                (&mut bracket.left, -self.width)
+            } else {
+                (&mut bracket.right, self.width)
+            };
+            let point = walker.add_scaled(&bracket.direction, *boundary);
+            if evaluate(&point)? > bracket.level {
+                *boundary = *boundary + increment;
+                *remaining_expansions -= 1;
+            } else if bracket.stepping_left {
+                bracket.stepping_left = false;
+            } else {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn sample<E>(
         &self,
         index: usize,
         rng: &mut Rng,
+        bracket: Option<SliceBracket<T, B>>,
         mut evaluate: impl FnMut(&Vector<T, B>) -> Result<T, ProposalFailure<E>>,
     ) -> Result<SliceUpdate<T, B>, ProposalFailure<E>> {
         let walker = &self.group.walkers[index];
-        let direction = self.direction(index, rng);
-        let level = self.group.densities[index] + super::positive_uniform::<T>(rng).ln();
-        let offset = T::random_unit(rng);
-        let mut left = -offset * self.width;
-        let mut right = left + self.width;
-        let mut expansions = 0;
-        for (boundary, increment) in [(&mut left, -self.width), (&mut right, self.width)] {
-            while expansions < self.limit {
-                let point = walker.add_scaled(&direction, *boundary);
-                if evaluate(&point)? <= level {
-                    break;
-                }
-                *boundary = *boundary + increment;
-                expansions += 1;
-            }
-        }
+        let Some(SliceBracket {
+            direction,
+            level,
+            mut left,
+            mut right,
+            ..
+        }) = bracket
+        else {
+            return Ok(SliceUpdate {
+                walker: WalkerUpdate {
+                    index,
+                    position: walker.clone(),
+                    density: self.group.densities[index],
+                },
+                trials: 1,
+            });
+        };
         for attempt in 0..self.limit {
             let coordinate = left + (right - left) * T::random_unit(rng);
             let position = walker.add_scaled(&direction, coordinate);
@@ -771,7 +846,6 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> SliceGroup<'_, T, B> {
                         position,
                         density,
                     },
-                    expansions,
                     trials: attempt + 1,
                 });
             }
@@ -822,7 +896,8 @@ where
             &mut Rng,
             &mut EvalCounts,
             &mut [usize],
-        ) -> Result<usize, ProposalFailure<E>>,
+            &mut usize,
+        ) -> Result<(), ProposalFailure<E>>,
     ) -> Result<(), E> {
         // Later groups see earlier accepted moves. Keep a working ensemble so
         // an exhausted shrink search can still discard the whole sweep.
@@ -840,7 +915,7 @@ where
             _ => None,
         };
         let minimum_complement = mixture_components.unwrap_or(2);
-        let mut expansion_steps = 0usize;
+        let mut remaining_expansions = config.max_shrink_steps;
         for (active, complement) in ensemble_groups(walkers.len(), minimum_complement, &mut rng) {
             let global_model = mixture_components.and_then(|components| {
                 let rows = complement.len();
@@ -867,19 +942,17 @@ where
                 width: config.bracket_width,
                 limit: config.max_shrink_steps,
             };
-            match update_group(
+            if let Err(error) = update_group(
                 &mut group,
                 &mut rng,
                 &mut status.evals,
                 &mut self.sweep_proposals,
+                &mut remaining_expansions,
             ) {
-                Ok(expansions) => expansion_steps += expansions,
-                Err(error) => {
-                    if matches!(error, ProposalFailure::SliceShrinkLimit) {
-                        self.rng = rng;
-                    }
-                    return error.stop(&mut status.message);
+                if matches!(error, ProposalFailure::SliceShrinkLimit) {
+                    self.rng = rng;
                 }
+                return error.stop(&mut status.message);
             }
         }
         status.walkers = walkers;
@@ -888,6 +961,7 @@ where
         for (counts, &proposed) in status.proposals.iter_mut().zip(&self.sweep_proposals) {
             counts.record(proposed, 1);
         }
+        let expansion_steps = config.max_shrink_steps - remaining_expansions;
         if status.chain_steps < config.adaptive_steps && expansion_steps > 0 {
             let contraction_steps: usize = self
                 .sweep_proposals
@@ -969,17 +1043,19 @@ where
         config: &Self::Config,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.sweep(status, config, |group, rng, evals, proposals| {
-            let mut expansions = 0;
+        self.sweep(status, config, |group, rng, evals, proposals, remaining| {
             for offset in 0..group.group.active.len() {
                 let index = group.group.active[offset];
-                let update = group.sample(index, rng, |point| {
-                    evaluate_proposal(&transformed, point, args, evals)
-                })?;
-                expansions += update.expansions;
+                let mut evaluate =
+                    |point: &Vector<T, B>| evaluate_proposal(&transformed, point, args, evals);
+                let mut bracket = group.start_bracket(index, rng)?;
+                if let Some(bracket) = &mut bracket {
+                    group.expand(index, bracket, remaining, &mut evaluate)?;
+                }
+                let update = group.sample(index, rng, bracket, evaluate)?;
                 group.apply(update, proposals);
             }
-            Ok(expansions)
+            Ok(())
         })
     }
 
@@ -1030,26 +1106,63 @@ where
         pool: &rayon::ThreadPool,
     ) -> Result<(), E> {
         let transformed = TransformedProblem::new(problem, config.transform.as_deref());
-        self.sweep(status, config, |group, rng, evals, proposals| {
-            // Each walker's call count and RNG consumption can vary with the slice.
-            let jobs = group
+        self.sweep(status, config, |group, rng, evals, proposals, remaining| {
+            let mut jobs: Vec<_> = group
                 .group
                 .active
                 .iter()
-                .map(|&index| (index, rng.u64(..)))
+                .map(|&index| SliceJob {
+                    index,
+                    rng: Rng::with_seed(rng.u64(..)),
+                    bracket: None,
+                })
                 .collect();
-            let updates =
-                super::parallel::evaluate_group(pool, jobs, evals, |(index, seed), counts| {
-                    group.sample(index, &mut Rng::with_seed(seed), |point| {
-                        evaluate_proposal(&transformed, point, args, counts)
-                    })
-                })?;
-            let mut expansions = 0;
-            for update in updates {
-                expansions += update.expansions;
-                group.apply(update, proposals);
+            while !jobs.is_empty() {
+                // Divide the remaining sweep allowance in walker order. Each
+                // job spends only its share, regardless of thread scheduling.
+                let share = *remaining / jobs.len();
+                let extra = *remaining % jobs.len();
+                let expanding = *remaining > 0;
+                let batch = jobs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(order, job)| (job, share + usize::from(order < extra)))
+                    .collect();
+                let results = super::parallel::evaluate_group(
+                    pool,
+                    batch,
+                    evals,
+                    |(mut job, allowance), counts| {
+                        let mut evaluate = |point: &Vector<T, B>| {
+                            evaluate_proposal(&transformed, point, args, counts)
+                        };
+                        if job.bracket.is_none() {
+                            job.bracket = group.start_bracket(job.index, &mut job.rng)?;
+                        }
+                        let mut unused = allowance;
+                        if let Some(bracket) = &mut job.bracket {
+                            if expanding
+                                && !group.expand(job.index, bracket, &mut unused, &mut evaluate)?
+                            {
+                                return Ok((allowance - unused, SliceJobResult::Pending(job)));
+                            }
+                        }
+                        let update =
+                            group.sample(job.index, &mut job.rng, job.bracket, evaluate)?;
+                        Ok((allowance - unused, SliceJobResult::Sampled(update)))
+                    },
+                )?;
+                jobs = Vec::new();
+                // Unused shares go to the suspended searches in the next round.
+                for (used, result) in results {
+                    *remaining -= used;
+                    match result {
+                        SliceJobResult::Sampled(update) => group.apply(update, proposals),
+                        SliceJobResult::Pending(job) => jobs.push(job),
+                    }
+                }
             }
-            Ok(expansions)
+            Ok(())
         })
     }
 }
@@ -1094,7 +1207,7 @@ mod tests {
                 .process_with_default_callbacks(
                     &UniformPockets([(0.0, 100.0); 3]),
                     &(),
-                    ESSInit::new(vec![[0.0].into(); 3]).unwrap(),
+                    ESSInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap(),
                     ESSConfig::default()
                         .with_sampling_plan(SamplingPlan::new(2, 3).unwrap())
                         .with_adaptive_steps(adaptive)
@@ -1114,6 +1227,32 @@ mod tests {
     }
 
     #[test]
+    fn ess_repeats_zero_direction_walkers_without_reevaluating_density() {
+        let walkers = vec![[0.0].into(); 3];
+        let mut sampler = ESS::<f64>::new(Some(42));
+        let result = sampler
+            .process(
+                &StandardNormal,
+                &(),
+                ESSInit::new(walkers.clone()).unwrap(),
+                ESSConfig::default().with_adaptive_steps(1),
+                Callbacks::empty().with_terminator(MaxSteps(2)),
+            )
+            .unwrap();
+
+        assert!(result.message.success());
+        assert_eq!(result.evals.f(), walkers.len());
+        assert_eq!(sampler.direction_scale, 1.0);
+        assert_eq!(
+            result.chain,
+            walkers
+                .into_iter()
+                .map(|walker| vec![walker; 3])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn budget_stop_discards_accepted_moves_and_preserves_adaptation() {
         let init = ESSInit::new(vec![[-1.0].into(), [0.0].into(), [1.0].into()]).unwrap();
         let config = ESSConfig::default()
@@ -1122,9 +1261,9 @@ mod tests {
             .unwrap();
         let mut sampler = ESS::<f64>::new(Some(42));
         let mut status = EnsembleStatus::default();
-        // The first walker completes its slice search after two calls on this target.
-        // The budget allows the second walker to expand its bracket, then blocks its proposal.
-        let budget = EvaluationBudget::new(6);
+        // The budget lets the first walker expand and accept, then blocks the
+        // second walker's proposal after the shared expansion budget is spent.
+        let budget = EvaluationBudget::new(5);
         let density = UniformPockets([(0.0, 100.0); 3]);
         let problem = budget.value_only(&density);
         sampler
@@ -1141,8 +1280,8 @@ mod tests {
             status.message.stop_reason(),
             Some(StopReason::EvaluationLimit)
         );
-        assert_eq!(status.evals.f(), 6);
-        assert_eq!(budget.attempted(), 6);
+        assert_eq!(status.evals.f(), 5);
+        assert_eq!(budget.attempted(), 5);
         assert_eq!(status.walkers, initial.walkers);
         assert_eq!(status.log_density, initial.log_density);
         assert_eq!(status.chain, initial.chain);
@@ -1202,8 +1341,9 @@ mod tests {
             .unwrap();
 
         assert!(matches!(status.message.status_type, StatusType::Failed));
-        // Three initial evaluations, two for the first walker, and three for the second.
-        assert_eq!(status.evals.f(), 8);
+        // Three initial evaluations, two for the first walker, and one failed
+        // shrink evaluation for the second after the expansion budget is spent.
+        assert_eq!(status.evals.f(), 6);
         assert_eq!(status.walkers, walkers);
         assert_eq!(status.log_density, vec![0.0; 3]);
         assert_eq!(status.chain_steps, 0);
@@ -1211,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn ess_uses_each_walkers_expansion_budget_and_reuses_accepted_density() {
+    fn ess_shares_the_expansion_budget_and_reuses_accepted_density() {
         let walkers = vec![[-1.0].into(), [0.0].into(), [1.0].into()];
         let result = ESS::<f64>::new(Some(42))
             .process(
@@ -1224,8 +1364,88 @@ mod tests {
             .unwrap();
         assert!(result.message.success());
         assert_eq!(result.dimension, (3, 2, 1));
-        // Each walker is evaluated at initialization, once for expansion, and once for acceptance.
-        assert_eq!(result.evals.f(), 9);
+        // Three initial evaluations, one expansion for the sweep, and three
+        // accepted samples whose evaluations are reused.
+        assert_eq!(result.evals.f(), 7);
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn parallel_ess_shares_the_expansion_budget_across_groups() {
+        let init = ESSInit::new((0..8).map(|index| [f64::from(index)].into()).collect()).unwrap();
+        let run = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            super::super::ParallelEnsemble::new(ESS::<f64>::new(Some(42)), &pool)
+                .process(
+                    &UniformPockets([(0.0, 100.0); 3]),
+                    &(),
+                    init.clone(),
+                    ESSConfig::default().with_max_shrink_steps(1).unwrap(),
+                    Callbacks::empty().with_terminator(MaxSteps(1)),
+                )
+                .unwrap()
+        };
+        let single = run(1);
+        let parallel = run(4);
+        assert!(parallel.message.success());
+        assert_eq!(parallel.evals.f(), 17);
+        assert_eq!(parallel.evals, single.evals);
+        assert_eq!(parallel.chain, single.chain);
+    }
+
+    #[test]
+    fn ess_resumes_expansion_without_rechecking_the_finished_boundary() {
+        let mut walkers = vec![[0.0].into()];
+        let mut densities = [0.0];
+        let group = SliceGroup {
+            group: ActiveGroup {
+                active: vec![0],
+                complement: vec![],
+                walkers: &mut walkers,
+                densities: &mut densities,
+            },
+            movement: ESSMove::Differential,
+            global_model: None,
+            deviations: OnceLock::new(),
+            direction_scale: 1.0,
+            width: 1.0,
+            limit: 10,
+        };
+        let mut bracket = SliceBracket {
+            direction: [1.0].into(),
+            level: -1.0,
+            left: -0.5,
+            right: 0.5,
+            stepping_left: true,
+        };
+        let mut checked = Vec::new();
+        let mut evaluate = |point: &Vector| -> Result<f64, ProposalFailure<Infallible>> {
+            let point = point.get(0);
+            checked.push(point);
+            Ok(if (0.0..2.0).contains(&point) {
+                0.0
+            } else {
+                -2.0
+            })
+        };
+
+        let mut allowance = 1;
+        assert!(matches!(
+            group.expand(0, &mut bracket, &mut allowance, &mut evaluate),
+            Ok(false)
+        ));
+        assert_eq!(allowance, 0);
+
+        let mut allowance = 2;
+        assert!(matches!(
+            group.expand(0, &mut bracket, &mut allowance, evaluate),
+            Ok(true)
+        ));
+        assert_eq!(allowance, 1);
+        assert_eq!(checked, [-0.5, 0.5, 1.5, 2.5]);
     }
 
     fn check_provider_native_f32_chain<B: LinearAlgebra<f32>>() {
