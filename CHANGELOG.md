@@ -4,6 +4,114 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0](https://github.com/denehoffman/ganesh/compare/v0.30.1...v0.31.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **transforms:** compose affine maps with checked inverses
+* **least-squares:** exhaustive matches on GaneshError must handle RankDeficientLinearModel.
+* **pso:** Asynchronous updates now use improvements from earlier particles in the sweep and apply the configured attraction weights, changing seeded asynchronous trajectories.
+* **mcmc:** MCMCSummary and EnsembleStatus expose sampling metadata. Update explicit struct literals to include the new fields. ESS now adapts for exactly the configured number of sweeps, so seeded trajectories can change.
+* **python:** The Python ESS global proposal constructor is named ESSMove.global_move. The previous name was a Python keyword and generated invalid type stubs.
+* **checkpoint:** exhaustive matches on GaneshError must handle the new CheckpointIo variant.
+* **mcmc:** EnsembleStatus.chain stores VecDeque histories. Exhaustive matches on ChainStorageMode and GaneshError must handle the new variants.
+* **config:** Import ganesh::traits::SupportsParameterNames in place of HasParameterNames.
+* **callbacks:** Register DebugObserver and ProgressObserver with with_run_observer instead of with_observer.
+* **uncertainty:** Custom backends for affected solvers must implement SymmetricEigen. Uncertainty::Estimated now includes the eigenvalue cutoff, and rank-deficient fits report unresolved directions instead of full-parameter covariance.
+* **evaluation:** Exhaustive matches on GaneshError must handle EvaluationLimit.
+* **run-control:** Construct StatusMessage with its default and setters instead of struct literals.
+* **checkpoint:** validate geometry before restoring solver state
+* **mcmc:** validate the initial ensemble before retaining draws
+* **optimization:** validate initial geometry and unify errors
+* **deps:** update Cargo dependencies and Python bindings
+* **minimize:** preserve fits when uncertainty estimation fails
+* **mcmc:** unavailable diagnostics return NaN or an empty vector for malformed traces, and stopping criteria use retained draws after discard.
+* **mcmc:** sampling applies the Jacobian automatically and custom sampling transforms must provide their log absolute Jacobian determinant.
+* **mcmc:** seeded AIES and ESS trajectories change, and the AIES walk move requires at least three walkers.
+
+### Features
+
+* **batch:** Expose public ask and tell sessions ([8703e54](https://github.com/denehoffman/ganesh/commit/8703e54ce0d4382a564709e7b8b53cf7504f2c70))
+* **bench:** Add opt-in recovery for nonfinite BBOB trials ([8d3bba0](https://github.com/denehoffman/ganesh/commit/8d3bba003ffff3fdbcb08520dbb9d02bc31aa450))
+* **bench:** Report NIST fits and finite-box certificates ([33461e8](https://github.com/denehoffman/ganesh/commit/33461e81ed0199a712e3cd4744a0f1f577c0f9bb))
+* **bench:** Report target attainment and reproducible run metadata ([4529bb7](https://github.com/denehoffman/ganesh/commit/4529bb7b47df5682740d518d0615e32ce940e66f))
+* **callbacks:** Add structured tracing for algorithm runs ([d502f50](https://github.com/denehoffman/ganesh/commit/d502f50e5b698741250423422f3155ff71bf38af))
+* **callbacks:** Observe borrowed run snapshots ([ffba356](https://github.com/denehoffman/ganesh/commit/ffba356ed6316b6b3d38e80e38fac0fbcbfd5c23))
+* **checkpoint:** Save and replay versioned disk checkpoints ([1ebd31a](https://github.com/denehoffman/ganesh/commit/1ebd31a1822a03d05fecb9c8db6584d1306236e9))
+* **cmaes:** Add batch evaluation for CMA-ES ([41dc99c](https://github.com/denehoffman/ganesh/commit/41dc99c6851e1889d69917b81f0fa2f828c0ae78))
+* **de:** Add batch evaluation for differential evolution ([e73f7ba](https://github.com/denehoffman/ganesh/commit/e73f7ba5471197eddab0b20f76fcfdb55043ce17))
+* **de:** Return the last fit on evaluation budget exhaustion ([dd578c9](https://github.com/denehoffman/ganesh/commit/dd578c97936b4a7270e6f469df3a84b877604114))
+* **evaluation:** Enforce objective and probe call budgets ([545e63e](https://github.com/denehoffman/ganesh/commit/545e63eb33d805795cc344ed1bf699cf390fd70f))
+* **evaluation:** Preserve derivative callbacks under budgets ([de63c72](https://github.com/denehoffman/ganesh/commit/de63c72780a375081f933c253528059c06947301))
+* **global:** Add certified finite-box minimization with maryada ([0366a56](https://github.com/denehoffman/ganesh/commit/0366a567855720df23956206e0a7985a5ff1bddb))
+* **lbfgsb:** Preserve the accepted fit on evaluation budget stops ([8f932fb](https://github.com/denehoffman/ganesh/commit/8f932fbbdde6007d5830613137300fc1799d1c23))
+* **least-squares:** Add generic dense Levenberg–Marquardt ([2bb2cec](https://github.com/denehoffman/ganesh/commit/2bb2cecf583610b943e66089f7b21edab72614c8))
+* **least-squares:** Add observation weights and Huber loss ([13815c9](https://github.com/denehoffman/ganesh/commit/13815c97571f1fdfd317d7741badd9706b60dae1))
+* **least-squares:** Add QR variable projection ([c52b443](https://github.com/denehoffman/ganesh/commit/c52b443cf5eee407e266de35083634c83523ab96))
+* **linalg:** Add the faer backend and organize provider modules ([9232a92](https://github.com/denehoffman/ganesh/commit/9232a92f9e05d4c46135d166d746b9b59af65934))
+* **mcmc:** Add explicit warmup and sampling plans ([61c99bf](https://github.com/denehoffman/ganesh/commit/61c99bfe5e74a7c3220a59ba65f75de094c105ee))
+* **mcmc:** Add fixed-time Hamiltonian Monte Carlo ([8e3d8e4](https://github.com/denehoffman/ganesh/commit/8e3d8e489e102acf555d23e281736f4b4cddbdd8))
+* **mcmc:** Add independent-chain convergence diagnostics ([cd4ec3a](https://github.com/denehoffman/ganesh/commit/cd4ec3a32d57fd266885aa210b6193a1b95b3a97))
+* **mcmc:** Preserve retained draws on evaluation budget stops ([6d144ee](https://github.com/denehoffman/ganesh/commit/6d144eed8017c576ad608d5250cc3d1d2800ea89))
+* **mcmc:** Run active ensemble groups in parallel ([484b251](https://github.com/denehoffman/ganesh/commit/484b2514ffafc4a10cc5146a68ae70bd4863c398))
+* **mcmc:** Stream completed sweeps and roll retained chains ([757777b](https://github.com/denehoffman/ganesh/commit/757777b30b3fbb043db0c4fc3be28d56379a9d1a))
+* **multistart:** Add deterministic parallel restarts ([f082f3e](https://github.com/denehoffman/ganesh/commit/f082f3e62d462d1990c0eb6c1c092f2c70094ff7))
+* **nelder-mead:** Preserve the simplex on evaluation budget stops ([7ea5567](https://github.com/denehoffman/ganesh/commit/7ea55674b2d47814e858e81099190f08dc461e5e))
+* **numerics:** Add bound-aware finite differences for value-only objectives ([3da012c](https://github.com/denehoffman/ganesh/commit/3da012caa37b1813dd66e57886004a88781ecbae))
+* **objective:** Adapt Rust closures to solver objectives ([3c236cc](https://github.com/denehoffman/ganesh/commit/3c236ccc86c7f2c1f44577b135a90a85d0602efc))
+* **optimization:** Add projected gradient and fixed-trace PSD projections ([98770ce](https://github.com/denehoffman/ganesh/commit/98770ce58eea552349942e530a9e8674d9566116))
+* **optimization:** Preserve Adam and conjugate gradient fits on budget stops ([885924b](https://github.com/denehoffman/ganesh/commit/885924ba13e3744b4cd28c7573ac07fdf4b19dc8))
+* **optimization:** Preserve CMA-ES and annealing fits on budget stops ([3818fcf](https://github.com/denehoffman/ganesh/commit/3818fcf933a53d7a52ddc1658f33e6dc83d20234))
+* **profile:** Add affine profile scans and a runnable demo ([fb62e2c](https://github.com/denehoffman/ganesh/commit/fb62e2c7f3e0007b7cf91e10ebd6dc3cb4b8fedf))
+* **pso:** Preserve the swarm on evaluation budget stops ([3101f53](https://github.com/denehoffman/ganesh/commit/3101f53b1aa4256014e394033dd1945938d81d50))
+* **python:** Test downstream wheels and generate valid stubs ([4a11ee8](https://github.com/denehoffman/ganesh/commit/4a11ee8712405b212b00acf3cc059dd92c60160e))
+* **rng:** Bridge seeded runs with rand_core ([960bff4](https://github.com/denehoffman/ganesh/commit/960bff430220dbb95c55f4173176ec05eee5ceca))
+* **run-control:** Expose typed stop reasons in summaries ([6271c04](https://github.com/denehoffman/ganesh/commit/6271c046bedbea5b2dd67bab8ca5ffd6985ef9b3))
+* **run-control:** Report completed steps in run summaries ([c823332](https://github.com/denehoffman/ganesh/commit/c823332a2bacdb6db1c361a4471ec4f5f322d19a))
+* **transform:** Add checked rectangular affine maps ([c3e0150](https://github.com/denehoffman/ganesh/commit/c3e01501f2c414847664bd3b1f47b29fc2775c2f))
+* **transform:** Reuse derivatives at a prepared evaluation point ([9e4e481](https://github.com/denehoffman/ganesh/commit/9e4e481d4d5d0bc7be4eb274801039129b23d993))
+* **transforms:** Add Cholesky and indexed parameter transforms ([c85b4d0](https://github.com/denehoffman/ganesh/commit/c85b4d0cc2c07ea23b1ea4a8918ab7de195dfe2c))
+* **transforms:** Compose affine maps with checked inverses ([71c5d5b](https://github.com/denehoffman/ganesh/commit/71c5d5b23653abe1894806a5edd753f97e417c4c))
+* **trust-region:** Preserve accepted state on evaluation budget stops ([87a104c](https://github.com/denehoffman/ganesh/commit/87a104c1ff152f30a377cf1013d753f3c4dc3a5f))
+* **uncertainty:** Report Hessian rank and unresolved directions ([f55a886](https://github.com/denehoffman/ganesh/commit/f55a8867e58309c198bb9bbf6006f3239ef9c5dd))
+
+
+### Bug Fixes
+
+* **callbacks:** Enforce step limits before fresh and resumed runs ([f272517](https://github.com/denehoffman/ganesh/commit/f2725177b9cb3d530c3ac76350e4d47503035eda))
+* **checkpoint:** Validate geometry before restoring solver state ([98ed3d2](https://github.com/denehoffman/ganesh/commit/98ed3d2121d8a57b2d1d331e6c78c681d5d3fa07))
+* **config:** Unify Rust and Python validation ([25a4187](https://github.com/denehoffman/ganesh/commit/25a4187b17d4371c6051172af872d054af637935))
+* **de:** Reject nonfinite objective scores ([b2f2c18](https://github.com/denehoffman/ganesh/commit/b2f2c18eb1cea89ab1ecc5f67401da275bc35066))
+* **ess:** Skip zero directions and share parallel expansion budget ([ecc70fc](https://github.com/denehoffman/ganesh/commit/ecc70fc42755e10474802dcce2fce11af48af072))
+* **ess:** Stop on slice shrink exhaustion without storing rejected draws ([08852d2](https://github.com/denehoffman/ganesh/commit/08852d2d4dc530f1c59813701ae1317a75aae7f4))
+* **lbfgsb:** Report covariance in external parameter coordinates ([bec046f](https://github.com/denehoffman/ganesh/commit/bec046fdfdefa378054ca5e1cb18569cb70f09e0))
+* **lbfgsb:** Report exhausted line searches without false convergence ([6616a3e](https://github.com/denehoffman/ganesh/commit/6616a3e0511c728a1d4a5161ac542cd505e39be5))
+* **least-squares:** Scale finite differences by local sensitivity ([ec334cf](https://github.com/denehoffman/ganesh/commit/ec334cf1cc4e6bf60e9fd5247c377c1661f4e74d))
+* **line-search:** Return consistent steps and handle invalid caps ([2898bdc](https://github.com/denehoffman/ganesh/commit/2898bdc4b81470aab9267995ef8d7344494a559e))
+* **mcmc:** Apply the sampling transform Jacobian ([0e4bfa1](https://github.com/denehoffman/ganesh/commit/0e4bfa15e20c264f8e665a954b63fd0863d32a87))
+* **mcmc:** Cap runs that use default callbacks ([4fd9d53](https://github.com/denehoffman/ganesh/commit/4fd9d5301843fed678f3953e15d318874ab5954b))
+* **mcmc:** Condition ensemble updates on current complementary walkers ([ae1b20e](https://github.com/denehoffman/ganesh/commit/ae1b20e6a6fd967fe326557627206e7fe018fa71))
+* **mcmc:** Reject invalid diagnostics and check retained draws ([5658c38](https://github.com/denehoffman/ganesh/commit/5658c3850b30989fb4a598211e825b90537455f3))
+* **mcmc:** Validate the initial ensemble before retaining draws ([28bfbc5](https://github.com/denehoffman/ganesh/commit/28bfbc595e4276cdc6b5eb27eff51a93630d1c52))
+* **minimize:** Preserve fits when uncertainty estimation fails ([4d06437](https://github.com/denehoffman/ganesh/commit/4d064378fd2c46afadc8b718f7cccc51008f6a00))
+* **multistart:** Rank only finite endpoints ([de0bbae](https://github.com/denehoffman/ganesh/commit/de0bbaeb50cb587fda535163dd6cf03828db7cef))
+* **optimization:** Validate initial geometry and unify errors ([8423c7c](https://github.com/denehoffman/ganesh/commit/8423c7c230612fd5f140257ffd0dce247513e810))
+* Preserve transformed curvature and small trust-region steps ([bbfb215](https://github.com/denehoffman/ganesh/commit/bbfb2155225145c7319aa4e098512b2b60fbb8b4))
+* **pso:** Use same-sweep bests in asynchronous updates ([cace673](https://github.com/denehoffman/ganesh/commit/cace67308d0c5187cc0225ffeb1b06f338347fb4))
+* **release:** Update standalone lockfiles on version bumps ([c51072b](https://github.com/denehoffman/ganesh/commit/c51072bec11e12df8d8a2e7ed9f45b2fedfc4fee))
+
+
+### Performance Improvements
+
+* **transform:** Borrow inputs for untransformed value calls ([b64a53a](https://github.com/denehoffman/ganesh/commit/b64a53a9cef0b32347585c2f33a90d49393fd11d))
+* **transform:** Specialize coordinate-wise derivative pullbacks ([ff855da](https://github.com/denehoffman/ganesh/commit/ff855dadb33d1286006608d5a9c47cf7ffff62e6))
+
+
+### Miscellaneous Chores
+
+* **deps:** Update Cargo dependencies and Python bindings ([0b18f00](https://github.com/denehoffman/ganesh/commit/0b18f00de59cfa289356af7a1dfe721a21de20d1))
+
 ## [0.30.1](https://github.com/denehoffman/ganesh/compare/v0.30.0...v0.30.1) (2026-11-08)
 
 
