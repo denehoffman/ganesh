@@ -163,16 +163,24 @@ At the moment, `ganesh` contains the following [`Algorithm`](https://docs.rs/gan
   - [`Adam`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/adam/struct.Adam.html) (for stochastic [`CostFunction`](https://docs.rs/ganesh/latest/ganesh/traits/numeric_problem/trait.ScalarCostFunction.html)s)
   - [`Conjugate-Gradient`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/conjugate_gradient/struct.ConjugateGradient.html)
   - [`Trust Region`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/trust_region/struct.TrustRegion.html)
+  - [`Projected Gradient`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/projected_gradient/struct.ProjectedGradient.html) for minimization over convex constraints
+- Nonlinear least squares:
+  - [`Levenberg–Marquardt`](https://docs.rs/ganesh/latest/ganesh/algorithms/least_squares/struct.LevenbergMarquardt.html) for fitting residual models
 - Gradient-free:
   - [`Nelder-Mead`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient_free/nelder_mead/struct.NelderMead.html)
   - [`Simulated Annealing`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient_free/simulated_annealing/struct.SimulatedAnnealing.html)
   - [`CMAES`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient_free/cmaes/struct.CMAES.html)
+    - [`BatchedCMAES`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient_free/cmaes/struct.BatchedCMAES.html) for batch objective evaluation
   - [`Differential Evolution`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient_free/differential_evolution/struct.DifferentialEvolution.html)
+    - [`BatchedDifferentialEvolution`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient_free/differential_evolution/struct.BatchedDifferentialEvolution.html) for batch objective evaluation
 - Markov Chain Monte Carlo (MCMC):
   - [`AIES`](https://docs.rs/ganesh/latest/ganesh/algorithms/mcmc/aies/struct.AIES.html)
   - [`ESS`](https://docs.rs/ganesh/latest/ganesh/algorithms/mcmc/ess/struct.ESS.html)
+  - [`HMC`](https://docs.rs/ganesh/latest/ganesh/algorithms/mcmc/hmc/struct.HMC.html) for fixed-time Hamiltonian Monte Carlo
 - Swarms:
   - [`PSO`](https://docs.rs/ganesh/latest/ganesh/algorithms/particles/pso/struct.PSO.html) (a basic form of particle swarm optimization)
+- Certified global minimization:
+  - [`CertifiedMinimizer`](https://docs.rs/ganesh/latest/ganesh/algorithms/global/struct.CertifiedMinimizer.html) (with the `certified` feature)
 
 All algorithms are written in pure Rust, including [`L-BFGS-B`](https://docs.rs/ganesh/latest/ganesh/algorithms/gradient/lbfgsb/struct.LBFGSB.html), which is typically a binding to
 `FORTRAN` code in other crates.
