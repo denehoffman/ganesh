@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "approx 0.7.0",
  "ciborium",
