@@ -254,7 +254,7 @@ where
     {
         let bounds = bounds
             .into_iter()
-            .map(|(lower, upper)| ScalarBound::new(lower, upper))
+            .map(|(lower, upper)| ScalarBound::for_minimization(lower, upper))
             .collect::<GaneshResult<Vec<_>>>()?;
         self.bounds = Some(bounds);
         Ok(self)
