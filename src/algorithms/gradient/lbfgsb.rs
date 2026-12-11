@@ -459,6 +459,10 @@ impl<T: RealScalar, B: LinearAlgebra<T>> HistoryProducts<T, B> {
 /// and gradient are available.
 ///
 /// A run that pauses after saving a checkpoint defers final Hessian estimation until completion.
+///
+/// # References
+///
+/// - [Byrd et al. (1995)](https://doi.org/10.1137/0916069) — The bound-constrained limited-memory BFGS method.
 #[derive(Clone, Debug)]
 pub struct LBFGSB<
     T: RealScalar = f64,

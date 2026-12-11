@@ -644,9 +644,11 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> ESSInit<T, B> {
 /// For full-dimensional sampling with differential or Gaussian moves, the initial
 /// walkers must affinely span the sampling space.
 ///
-/// See [Karamanis and Beutler (2020), *Ensemble slice sampling*](https://arxiv.org/abs/2002.06212).
-/// The global move uses mixture-model code adapted from scikit-learn, described by
-/// [Pedregosa et al. (2011), *Scikit-learn: Machine Learning in Python*](https://jmlr.org/papers/v12/pedregosa11a.html).
+/// # References
+///
+/// - [Karamanis and Beutler (2021)](https://doi.org/10.1007/s11222-021-10038-2) — Ensemble slice sampling.
+/// - [Neal (2003)](https://doi.org/10.1214/aos/1056562461) — Slice sampling with stepping out and shrinkage.
+/// - [Pedregosa et al. (2011)](https://jmlr.org/papers/v12/pedregosa11a.html) — scikit-learn, from which the global move's mixture-model code is adapted.
 #[derive(Clone, Debug)]
 pub struct ESS<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

@@ -580,7 +580,10 @@ pub(crate) fn validate_walkers<T: RandomScalar, B: LinearAlgebra<T>>(
 /// Each group proposes moves using only its current complementary walkers.
 /// For full-dimensional sampling, the initial walkers must affinely span the sampling space.
 ///
-/// See [Goodman and Weare (2010), *Ensemble samplers with affine invariance*](https://doi.org/10.2140/camcos.2010.5.65).
+/// # References
+///
+/// - [Goodman and Weare (2010)](https://doi.org/10.2140/camcos.2010.5.65) — Affine-invariant stretch and walk moves.
+/// - [Foreman-Mackey et al. (2013), §2.2](https://doi.org/10.1086/670067) — Updates using complementary subensembles.
 #[derive(Clone, Debug)]
 pub struct AIES<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

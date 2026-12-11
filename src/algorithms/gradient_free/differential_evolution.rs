@@ -161,6 +161,10 @@ struct Candidate<T: RealScalar, B: LinearAlgebra<T>> {
 /// interrupted generation. When the budget runs out during initialization, the run can return
 /// a fit if it has already evaluated a finite candidate, and returns the budget error otherwise.
 /// If you use [`Self::run_steps`], budget errors always propagate.
+///
+/// # References
+///
+/// - [Storn and Price (1997)](https://doi.org/10.1023/A:1008202821328) — The differential-evolution algorithm and its strategies.
 #[derive(Clone, Debug)]
 pub struct DifferentialEvolution<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

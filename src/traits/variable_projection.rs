@@ -41,7 +41,7 @@ pub struct VariableProjectionResult<T: RealScalar = f64, B: LinearAlgebra<T> = N
 /// The callback supplies the basis matrix `A(x)` at the nonlinear parameters
 /// `x`. At each point this adapter solves for the linear coefficients `c` that
 /// minimize the squared norm of `A(x)c - y`. The outer solver receives only `x` and
-/// the reduced residuals. See [O'Leary and Rust](https://www.cs.umd.edu/~oleary/software/varpro.pdf).
+/// the reduced residuals.
 ///
 /// Keep the number and order of basis columns fixed through a fit. The linear
 /// solve requires full column rank after column scaling. When the
@@ -78,6 +78,11 @@ pub struct VariableProjectionResult<T: RealScalar = f64, B: LinearAlgebra<T> = N
 /// assert!((projection.coefficients.get(0) - 2.0).abs() < 1e-6);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # References
+///
+/// - [Golub and Pereyra (1973)](https://doi.org/10.1137/0710036) — The original method for separable nonlinear least squares.
+/// - [O’Leary and Rust (2013)](https://doi.org/10.1007/s10589-012-9492-9) — Practical variable projection and Jacobian evaluation.
 pub struct VariableProjection<F, T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     observations: Vector<T, B>,
     basis: F,

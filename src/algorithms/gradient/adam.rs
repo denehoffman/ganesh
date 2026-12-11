@@ -175,6 +175,10 @@ where
 /// interrupted by an [evaluation budget](crate::core::EvaluationBudget) returns the last accepted
 /// fit with [`crate::traits::StopReason::EvaluationLimit`]. If the budget runs out during
 /// initialization, the run returns an error.
+///
+/// # References
+///
+/// - [Kingma and Ba (2015)](https://arxiv.org/abs/1412.6980) — Adam's moment updates and bias correction.
 #[derive(Clone, Debug)]
 pub struct Adam<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     x: Vector<T, B>,

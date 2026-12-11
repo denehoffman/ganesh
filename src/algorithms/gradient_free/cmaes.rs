@@ -200,6 +200,13 @@ impl<T: RandomScalar> Default for CMAESTolXTerminator<T> {
 /// generation, CMA-ES returns the best fit through the last completed generation with
 /// [`StopReason::EvaluationLimit`], while still counting the calls made in the interrupted
 /// generation. The run returns an error if the budget blocks the initial evaluation.
+///
+/// # References
+///
+/// - [Hansen and Ostermeier (2001)](https://doi.org/10.1162/106365601750190398) — Covariance matrix adaptation.
+/// - [Hansen et al. (2003)](https://doi.org/10.1162/106365603321828970) — The rank-μ covariance update.
+/// - [Jastrebski and Arnold (2006)](https://doi.org/10.1109/CEC.2006.1688662) — Active covariance adaptation using unsuccessful candidates.
+/// - [Hansen (2016), Appendix A](https://arxiv.org/abs/1604.00772) — The signed-weight covariance update equations.
 #[derive(Clone, Debug)]
 pub struct CMAES<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

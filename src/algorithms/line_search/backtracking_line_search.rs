@@ -9,6 +9,10 @@ use std::marker::PhantomData;
 /// The initial step is the supplied positive finite cap, or one for an unbounded search
 /// (`None` or positive infinity). If the cap is zero, negative, or `NaN`, the search returns
 /// the starting point without probing.
+///
+/// # References
+///
+/// - [Armijo (1966)](https://doi.org/10.2140/pjm.1966.16.1) — The sufficient-decrease condition.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct BacktrackingLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rho: T,

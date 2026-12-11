@@ -330,6 +330,13 @@ pub struct LeastSquaresSummary<T: RealScalar = f64, B: LinearAlgebra<T> = Nalgeb
 /// assert!((fit.fit.x.get(0) - 3.0).abs() < 1e-6);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # References
+///
+/// - [Levenberg (1944)](https://doi.org/10.1090/qam/10666) — Damped least squares.
+/// - [Marquardt (1963)](https://doi.org/10.1137/0111030) — The Marquardt nonlinear least-squares method.
+/// - [Moré (1978)](https://doi.org/10.1007/BFb0067700) — Implementation theory and parameter scaling.
+/// - [Huber (1964)](https://doi.org/10.1214/aoms/1177703732) — The robust loss.
 #[derive(Clone, Copy, Debug)]
 pub struct LevenbergMarquardt<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider>(
     PhantomData<(T, B)>,

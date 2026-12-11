@@ -176,6 +176,14 @@ where
 /// the last accepted fit with [`crate::traits::StopReason::EvaluationLimit`], and the solver skips
 /// the final Hessian. The run returns an error if the budget runs out before it has both the
 /// initial value and gradient.
+///
+/// # References
+///
+/// - [Hestenes and Stiefel (1952)](https://doi.org/10.6028/jres.049.044) — The linear conjugate-gradient method and the coefficient used in the Hestenes–Stiefel update.
+/// - [Fletcher and Reeves (1964)](https://doi.org/10.1093/comjnl/7.2.149) — The Fletcher–Reeves nonlinear update.
+/// - [Polak and Ribière (1969)](https://numdam.org/item/M2AN_1969__3_1_35_0/) — The Polak–Ribière coefficient.
+/// - [Dai and Yuan (1999)](https://doi.org/10.1137/S1052623497318992) — The Dai–Yuan coefficient.
+/// - [Hager and Zhang (2005)](https://doi.org/10.1137/030601880) — The Hager–Zhang coefficient and line search.
 #[derive(Clone, Debug)]
 pub struct ConjugateGradient<
     T: RealScalar = f64,
