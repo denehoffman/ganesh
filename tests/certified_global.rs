@@ -4,7 +4,8 @@ use std::{cell::Cell, convert::Infallible};
 
 use ganesh::{
     algorithms::global::{
-        CertifiedConfig, CertifiedMinimizer, EnclosureOps, Interval, IntervalOps,
+        CertifiedConfig, CertifiedMinimizer, CertifiedSecondOrder, EnclosureObjective,
+        EnclosureOps, Interval, IntervalOps,
     },
     core::{AtomicAbortSignal, Callbacks, CheckpointOnSignal, CheckpointStore, MaxSteps},
     error::GaneshError,
@@ -17,6 +18,245 @@ fn boundary_quadratic(x: &[Interval], _: &()) -> Result<Interval, Infallible> {
 
 fn boundary_config() -> CertifiedConfig {
     CertifiedConfig::new(&[(0.0, 2.0), (-2.0, 2.0)], 1e-6).unwrap()
+}
+
+#[test]
+fn resumed_seed_is_verified_against_the_additional_budget() {
+    let config = boundary_config();
+    let mut search = CertifiedMinimizer::default();
+    let first = search
+        .process_with_default_callbacks(
+            &boundary_quadratic,
+            &(),
+            (),
+            config.clone().with_max_evaluations(2),
+        )
+        .unwrap();
+    let checkpoint = search.save_checkpoint().unwrap();
+    assert!(checkpoint.clone().with_seed_point(&[3.0, 0.0]).is_err());
+    let seeded = checkpoint.clone().with_seed_point(&[0.0, 0.0]).unwrap();
+    let result = search
+        .process_from_checkpoint(
+            &boundary_quadratic,
+            &(),
+            (),
+            config.clone().with_max_evaluations(1),
+            &seeded,
+            Callbacks::empty(),
+        )
+        .unwrap();
+    assert_eq!(
+        result.progress.box_evaluations,
+        first.progress.box_evaluations
+    );
+    assert_eq!(
+        result.progress.singleton_evaluations,
+        first.progress.singleton_evaluations + 1
+    );
+    assert_eq!(result.progress.minimum.unwrap().sup(), 1.0);
+    let result = search
+        .process_from_checkpoint(
+            &boundary_quadratic,
+            &(),
+            (),
+            config.with_max_evaluations(0),
+            &checkpoint,
+            Callbacks::empty(),
+        )
+        .unwrap();
+    assert_eq!(result.progress.minimum, first.progress.minimum);
+}
+
+#[test]
+fn final_summary_preserves_viable_pending_and_terminal_boxes() {
+    let budgets = [0, 2];
+    for budget in budgets {
+        let config = boundary_config().with_max_evaluations(budget);
+        let result = CertifiedMinimizer::default()
+            .process_with_default_callbacks(&boundary_quadratic, &(), (), config)
+            .unwrap();
+        assert!(!result.viable_boxes.is_empty());
+        assert!(result.viable_boxes.iter().any(|region| region
+            .bounds
+            .iter()
+            .all(|axis| { axis.inf() <= 0.0 && axis.sup() >= 0.0 })));
+        if let Some(minimum) = result.progress.minimum {
+            assert!(result
+                .viable_boxes
+                .iter()
+                .all(|region| region.lower_bound <= minimum.sup()));
+        }
+    }
+    let config = CertifiedConfig::new(&[(0.0, 0.0), (0.0, 0.0)], 1e-6).unwrap();
+    let result = CertifiedMinimizer::default()
+        .process_with_default_callbacks(&boundary_quadratic, &(), (), config)
+        .unwrap();
+    assert_eq!(result.viable_boxes.len(), 1);
+    assert_eq!(result.viable_boxes[0].bounds.as_ref(), &[Interval::ZERO; 2]);
+    assert_eq!(result.viable_boxes[0].lower_bound, 1.0);
+}
+
+#[test]
+fn taylor_search_certifies_a_quadratic_with_a_loose_natural_bound() {
+    struct Quadratic;
+
+    impl EnclosureObjective for Quadratic {
+        fn enclose(&self, x: &[Interval], _: &()) -> Result<Interval, Infallible> {
+            let repeated = x[0] + x[1];
+            Ok((x[0] - 0.25).sqr() + (x[1] - 0.5).sqr() + repeated - repeated)
+        }
+
+        fn enclose_with_gradient(
+            &self,
+            x: &[Interval],
+            args: &(),
+        ) -> Result<(Interval, Option<Vec<Interval>>), Infallible> {
+            Ok((
+                self.enclose(x, args)?,
+                Some(vec![(x[0] - 0.25) * 2.0, (x[1] - 0.5) * 2.0]),
+            ))
+        }
+
+        fn enclose_with_hessian(
+            &self,
+            x: &[Interval],
+            args: &(),
+        ) -> Result<CertifiedSecondOrder, Infallible> {
+            let (value, gradient) = self.enclose_with_gradient(x, args)?;
+            Ok(CertifiedSecondOrder {
+                value,
+                gradient,
+                hessian: Some(vec![
+                    Interval::from(2.0),
+                    Interval::ZERO,
+                    Interval::from(2.0),
+                ]),
+            })
+        }
+    }
+
+    let config = CertifiedConfig::new(&[(0.0, 0.5), (0.0, 1.0)], 1e-9)
+        .unwrap()
+        .with_taylor_width_fraction(1.0)
+        .unwrap()
+        .with_taylor_bounds(true);
+    let result = CertifiedMinimizer::default()
+        .process_with_default_callbacks(&Quadratic, &(), (), config)
+        .unwrap();
+    assert_eq!(result.message.stop_reason(), Some(StopReason::Converged));
+    assert_eq!(result.progress.minimum, Some(Interval::ZERO));
+    assert_eq!(result.progress.hessian_evaluations, 1);
+    assert_eq!(result.progress.hessian_enclosures, 1);
+    assert_eq!(result.progress.taylor_improvements, 1);
+}
+
+#[test]
+fn protects_seed_work_on_budget_stop_and_tracks_the_sample_on_resume() {
+    let options = boundary_config();
+    for invalid in [&[1.0][..], &[0.0, f64::NAN], &[3.0, 0.0]] {
+        assert!(options.clone().with_seed_point(invalid).is_err());
+    }
+    let options = options
+        .with_seed_point(&[0.0, 0.0])
+        .unwrap()
+        .with_taylor_bounds(true);
+    let mut search = CertifiedMinimizer::default();
+    let result = search
+        .process(
+            &boundary_quadratic,
+            &(),
+            (),
+            options.clone().with_max_evaluations(1),
+            Callbacks::empty(),
+        )
+        .unwrap();
+    assert_eq!(
+        result.message.stop_reason(),
+        Some(StopReason::EvaluationLimit)
+    );
+    assert_eq!(result.progress.singleton_evaluations, 1);
+    assert_eq!(result.progress.box_evaluations, 0);
+    assert_eq!(result.progress.minimum.unwrap().sup(), 1.0);
+    assert_eq!(
+        result.progress.best_sample_box.unwrap().as_ref(),
+        &[Interval::new(0.0, 2.0), Interval::new(-2.0, 2.0)]
+    );
+    let checkpoint = search.save_checkpoint().unwrap();
+    let result = search
+        .process_from_checkpoint(
+            &boundary_quadratic,
+            &(),
+            (),
+            options,
+            &checkpoint,
+            Callbacks::empty().with_terminator(MaxSteps(1)),
+        )
+        .unwrap();
+    assert_eq!(result.progress.singleton_evaluations, 1);
+    assert_eq!(
+        result.progress.best_sample_box.unwrap()[0],
+        Interval::new(0.0, 1.0)
+    );
+}
+
+#[test]
+fn centered_enclosure_resolves_repeated_variable_cancellation() {
+    struct Cancellation;
+    impl EnclosureObjective for Cancellation {
+        fn enclose(&self, x: &[Interval], _: &()) -> Result<Interval, Infallible> {
+            Ok(x[0] - x[0])
+        }
+        fn enclose_with_gradient(
+            &self,
+            x: &[Interval],
+            args: &(),
+        ) -> Result<(Interval, Option<Vec<Interval>>), Infallible> {
+            Ok((self.enclose(x, args)?, Some(vec![Interval::ZERO])))
+        }
+    }
+    let config = CertifiedConfig::new(&[(-2.0, 3.0)], 1e-6)
+        .unwrap()
+        .with_taylor_bounds(true);
+    let result = CertifiedMinimizer::default()
+        .process_with_default_callbacks(&Cancellation, &(), (), config)
+        .unwrap();
+    assert_eq!(result.progress.minimum, Some(Interval::ZERO));
+    assert_eq!(result.progress.box_evaluations, 1);
+}
+
+#[test]
+fn parent_mean_value_bound_can_prune_an_unevaluated_child() {
+    struct Linear;
+    impl EnclosureObjective for Linear {
+        fn enclose(&self, x: &[Interval], _: &()) -> Result<Interval, Infallible> {
+            Ok(x[0])
+        }
+        fn enclose_with_gradient(
+            &self,
+            x: &[Interval],
+            args: &(),
+        ) -> Result<(Interval, Option<Vec<Interval>>), Infallible> {
+            Ok((self.enclose(x, args)?, Some(vec![Interval::ONE])))
+        }
+    }
+    let config = CertifiedConfig::new(&[(0.0, 4.0)], 1e-8)
+        .unwrap()
+        .with_seed_point(&[0.5])
+        .unwrap()
+        .with_taylor_bounds(true);
+    let result = CertifiedMinimizer::default()
+        .process(
+            &Linear,
+            &(),
+            (),
+            config,
+            Callbacks::empty().with_terminator(MaxSteps(1)),
+        )
+        .unwrap();
+    assert_eq!(result.progress.children_pruned, 1);
+    assert_eq!(result.progress.pending_boxes, 1);
+    assert_eq!(result.progress.box_evaluations, 1);
+    assert_eq!(result.progress.minimum, Some(Interval::new(0.0, 0.5)));
 }
 
 #[test]
