@@ -261,6 +261,15 @@ mod my_extension {
 Python users can import the `ganesh` attribute from the extension and use it to construct the
 same validated settings as the Rust API.
 
+`HMCConfig`, `AIESConfig`, and `ESSConfig` accept `SamplingPlan` and
+`ChainStorage`. Use `LevenbergMarquardtConfig` to configure damping,
+tolerances, weights, and the residual loss. Downstream adapters supply the
+projection when converting a `ProjectedGradientConfig` to Rust.
+With the `certified` feature, `CertifiedConfig` takes an ordered finite box,
+an absolute objective gap, and optional initial point and evaluation budget.
+Use its Rust conversion with an `EnclosureObjective`. The final search
+summary includes the viable boxes and their certified lower bounds.
+
 ```python
 from my_extension import ganesh
 

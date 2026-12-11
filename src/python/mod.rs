@@ -62,6 +62,10 @@ pub(crate) fn ganesh_error(error: crate::error::GaneshError) -> PyErr {
 /// Declarative submodule for downstream `pyo3` modules.
 #[pyo3::pymodule(submodule)]
 pub mod ganesh {
+    #[cfg(feature = "certified")]
+    #[pymodule_export]
+    use super::PyCertifiedConfig as CertifiedConfig;
+
     #[pymodule_export]
     use super::{
         GaneshCallbackError, GaneshConfigError, GaneshError, GaneshNumericalError,
@@ -82,16 +86,18 @@ pub mod ganesh {
         PyDebugObserver as DebugObserver,
         PyDifferentialEvolutionConfig as DifferentialEvolutionConfig, PyESSConfig as ESSConfig,
         PyESSInit as ESSInit, PyESSMove as ESSMove, PyEvalCounts as EvalCounts,
-        PyHagerZhangLineSearch as HagerZhangLineSearch, PyLBFGSBConfig as LBFGSBConfig,
-        PyLBFGSBFTerminator as LBFGSBFTerminator, PyLBFGSBGTerminator as LBFGSBGTerminator,
-        PyLBFGSBInfNormGTerminator as LBFGSBInfNormGTerminator, PyMCMCSummary as MCMCSummary,
+        PyHMCConfig as HMCConfig, PyHagerZhangLineSearch as HagerZhangLineSearch,
+        PyLBFGSBConfig as LBFGSBConfig, PyLBFGSBFTerminator as LBFGSBFTerminator,
+        PyLBFGSBGTerminator as LBFGSBGTerminator,
+        PyLBFGSBInfNormGTerminator as LBFGSBInfNormGTerminator,
+        PyLevenbergMarquardtConfig as LevenbergMarquardtConfig, PyMCMCSummary as MCMCSummary,
         PyMaxSteps as MaxSteps, PyMinimizationSummary as MinimizationSummary,
         PyMoreThuenteLineSearch as MoreThuenteLineSearch, PyMultiStartSummary as MultiStartSummary,
         PyNelderMeadConfig as NelderMeadConfig, PyNelderMeadFTerminator as NelderMeadFTerminator,
         PyNelderMeadXTerminator as NelderMeadXTerminator, PyPSOConfig as PSOConfig,
         PyPeriodicTransform as PeriodicTransform, PyProgressObserver as ProgressObserver,
-        PySamplingPlan as SamplingPlan, PyScaleTransform as ScaleTransform,
-        PySimulatedAnnealingConfig as SimulatedAnnealingConfig,
+        PyProjectedGradientConfig as ProjectedGradientConfig, PySamplingPlan as SamplingPlan,
+        PyScaleTransform as ScaleTransform, PySimulatedAnnealingConfig as SimulatedAnnealingConfig,
         PySimulatedAnnealingTerminator as SimulatedAnnealingTerminator,
         PyStatusMessage as StatusMessage, PyStatusSnapshot as StatusSnapshot,
         PyTransformChain as TransformChain, PyTrustRegionConfig as TrustRegionConfig,
