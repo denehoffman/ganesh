@@ -96,6 +96,15 @@ impl<T: RealScalar> Default for LevenbergMarquardtConfig<T> {
 }
 
 impl<T: RealScalar> LevenbergMarquardtConfig<T> {
+    #[cfg(feature = "python")]
+    pub(crate) const fn tolerances(&self) -> (T, T, T) {
+        (
+            self.gradient_tolerance,
+            self.step_tolerance,
+            self.cost_tolerance,
+        )
+    }
+
     /// Set the starting damping in column-scaled coordinates.
     ///
     /// # Errors

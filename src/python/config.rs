@@ -6,20 +6,22 @@ use crate::{
     algorithms::{
         gradient::{
             AdamConfig, ConjugateGradientConfig, ConjugateGradientUpdate, LBFGSBConfig,
-            LBFGSBErrorMode, TrustRegionConfig, TrustRegionSubproblem,
+            LBFGSBErrorMode, ProjectedGradientConfig, TrustRegionConfig, TrustRegionSubproblem,
         },
         gradient_free::{
             CMAESConfig, DifferentialEvolutionConfig, NelderMeadConfig, SimplexExpansionMethod,
             SimulatedAnnealingConfig,
         },
+        least_squares::{LeastSquaresLoss, LevenbergMarquardtConfig},
         line_search::{HagerZhangLineSearch, MoreThuenteLineSearch, StrongWolfeLineSearch},
         mcmc::{
             validate_move_weight, AIESConfig, AIESMove, ChainStorageMode, ESSConfig, ESSMove,
-            SamplingPlan,
+            HMCConfig, SamplingPlan,
         },
         particles::{PSOConfig, SwarmTopology, SwarmUpdateMethod, SwarmVelocityInitializer},
     },
-    traits::{PeriodicTransform, TransformChain},
+    core::utils::require_positive_finite,
+    traits::{PeriodicTransform, Projection, TransformChain},
     Bounds, NalgebraProvider, ScaleTransform, Transform,
 };
 
@@ -478,6 +480,120 @@ impl PyLBFGSBConfig {
     }
 }
 
+/// Projected-gradient settings. The caller supplies the projection onto its feasible set.
+#[pyclass(name = "ProjectedGradientConfig", frozen, from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyProjectedGradientConfig {
+    step_size: f64,
+    gradient_tolerance: Option<f64>,
+    max_backtracks: usize,
+    parameter_names: Option<Vec<String>>,
+}
+
+#[pymethods]
+impl PyProjectedGradientConfig {
+    #[new]
+    #[pyo3(signature = (*, step_size=1.0, gradient_tolerance=None, max_backtracks=50, parameter_names=None))]
+    fn new(
+        step_size: f64,
+        gradient_tolerance: Option<f64>,
+        max_backtracks: usize,
+        parameter_names: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        require_positive_finite(step_size, "projected gradient step size")
+            .map_err(super::ganesh_error)?;
+        if let Some(tolerance) = gradient_tolerance {
+            require_positive_finite(tolerance, "projected gradient tolerance")
+                .map_err(super::ganesh_error)?;
+        }
+        Ok(Self {
+            step_size,
+            gradient_tolerance,
+            max_backtracks,
+            parameter_names,
+        })
+    }
+}
+
+impl PyProjectedGradientConfig {
+    /// Convert to Rust with the projection provided by the caller.
+    pub fn to_rust(
+        &self,
+        projection: impl Projection<f64, NalgebraProvider> + 'static,
+    ) -> crate::error::GaneshResult<ProjectedGradientConfig> {
+        use crate::traits::SupportsParameterNames;
+
+        let mut config = ProjectedGradientConfig::new(projection)
+            .with_step_size(self.step_size)?
+            .with_max_backtracks(self.max_backtracks);
+        if let Some(tolerance) = self.gradient_tolerance {
+            config = config.with_gradient_tolerance(tolerance)?;
+        }
+        if let Some(names) = &self.parameter_names {
+            config = config.with_parameter_names(names.clone());
+        }
+        Ok(config)
+    }
+}
+
+/// Levenberg–Marquardt configuration for dense least squares.
+#[pyclass(name = "LevenbergMarquardtConfig", frozen, from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyLevenbergMarquardtConfig(LevenbergMarquardtConfig);
+
+#[pymethods]
+impl PyLevenbergMarquardtConfig {
+    #[new]
+    #[pyo3(signature = (*, observation_weights=None, huber_delta=None, initial_damping=None, gradient_tolerance=None, step_tolerance=None, cost_tolerance=None, parameter_names=None))]
+    fn new(
+        observation_weights: Option<Vec<f64>>,
+        huber_delta: Option<f64>,
+        initial_damping: Option<f64>,
+        gradient_tolerance: Option<f64>,
+        step_tolerance: Option<f64>,
+        cost_tolerance: Option<f64>,
+        parameter_names: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        use crate::traits::SupportsParameterNames;
+
+        let mut config = LevenbergMarquardtConfig::default();
+        let (gradient, step, cost) = config.tolerances();
+        config = config
+            .with_tolerances(
+                gradient_tolerance.unwrap_or(gradient),
+                step_tolerance.unwrap_or(step),
+                cost_tolerance.unwrap_or(cost),
+            )
+            .map_err(super::ganesh_error)?;
+        if let Some(damping) = initial_damping {
+            config = config
+                .with_initial_damping(damping)
+                .map_err(super::ganesh_error)?;
+        }
+        if let Some(weights) = observation_weights {
+            config = config
+                .with_observation_weights(weights)
+                .map_err(super::ganesh_error)?;
+        }
+        if let Some(delta) = huber_delta {
+            config = config
+                .with_loss(LeastSquaresLoss::Huber { delta })
+                .map_err(super::ganesh_error)?;
+        }
+        if let Some(names) = parameter_names {
+            config = config.with_parameter_names(names);
+        }
+        Ok(Self(config))
+    }
+}
+
+impl PyLevenbergMarquardtConfig {
+    /// Convert to the default Rust Levenberg–Marquardt configuration.
+    pub fn to_rust(&self) -> LevenbergMarquardtConfig {
+        self.0.clone()
+    }
+}
+
 /// Trust-region configuration.
 #[pyclass(name = "TrustRegionConfig", frozen, from_py_object)]
 #[derive(Clone, Debug)]
@@ -849,7 +965,7 @@ impl PyChainStorage {
     }
 }
 
-/// Warmup, post-warmup sweeps, and output stride for an ensemble sampler.
+/// Warmup, post-warmup draws, and output stride for an MCMC sampler.
 #[pyclass(name = "SamplingPlan", frozen, from_py_object)]
 #[derive(Clone, Copy, Debug)]
 pub struct PySamplingPlan(SamplingPlan);
@@ -885,6 +1001,72 @@ impl PyChainStorage {
     /// Convert to Rust chain-storage settings.
     pub const fn to_rust(&self) -> crate::error::GaneshResult<ChainStorageMode> {
         Ok(self.0)
+    }
+}
+
+/// Fixed-time Hamiltonian Monte Carlo configuration for a single chain.
+/// The default sampling plan retains 1,000 draws with no warmup.
+#[pyclass(name = "HMCConfig", frozen, from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyHMCConfig {
+    step_size: f64,
+    leapfrog_steps: usize,
+    sampling_plan: Option<PySamplingPlan>,
+    chain_storage: PyChainStorage,
+    parameter_names: Option<Vec<String>>,
+}
+
+impl Default for PyHMCConfig {
+    fn default() -> Self {
+        Self {
+            step_size: 0.1,
+            leapfrog_steps: 10,
+            sampling_plan: None,
+            chain_storage: PyChainStorage::full(),
+            parameter_names: None,
+        }
+    }
+}
+
+#[pymethods]
+impl PyHMCConfig {
+    #[new]
+    #[pyo3(signature = (*, step_size=0.1, leapfrog_steps=10, sampling_plan=None, chain_storage=None, parameter_names=None))]
+    fn new(
+        step_size: f64,
+        leapfrog_steps: usize,
+        sampling_plan: Option<PySamplingPlan>,
+        chain_storage: Option<PyChainStorage>,
+        parameter_names: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        let config = Self {
+            step_size,
+            leapfrog_steps,
+            sampling_plan,
+            chain_storage: chain_storage.unwrap_or_else(PyChainStorage::full),
+            parameter_names,
+        };
+        config.to_rust().map_err(super::ganesh_error)?;
+        Ok(config)
+    }
+}
+
+impl PyHMCConfig {
+    /// Convert to Rust, using 1,000 draws and no warmup when the plan is omitted.
+    pub fn to_rust(&self) -> crate::error::GaneshResult<HMCConfig> {
+        use crate::traits::SupportsParameterNames;
+
+        let plan = match self.sampling_plan {
+            Some(plan) => plan.0,
+            None => SamplingPlan::new(0, 1_000)?,
+        };
+        let mut config = HMCConfig::new(self.step_size, self.leapfrog_steps)?
+            .with_sampling_plan(plan)
+            .with_chain_storage(self.chain_storage.0);
+        if let Some(names) = &self.parameter_names {
+            config = config.with_parameter_names(names.clone());
+        }
+        Ok(config)
     }
 }
 
@@ -1104,6 +1286,54 @@ impl PyPSOConfig {
             config = config.with_particles(self.particles)?;
         }
         Ok(apply_common!(config, self.parameter_names, self.transform))
+    }
+}
+
+/// Configuration for certified global minimization in external coordinate order.
+#[cfg(feature = "certified")]
+#[pyclass(name = "CertifiedConfig", frozen, from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyCertifiedConfig(crate::algorithms::global::CertifiedConfig);
+
+#[cfg(feature = "certified")]
+#[pymethods]
+impl PyCertifiedConfig {
+    #[new]
+    #[pyo3(signature = (*, bounds, absolute_tolerance=1e-6, initial=None, max_evaluations=None, taylor_bounds=false, taylor_width_fraction=None))]
+    fn new(
+        bounds: Vec<(f64, f64)>,
+        absolute_tolerance: f64,
+        initial: Option<Vec<f64>>,
+        max_evaluations: Option<usize>,
+        taylor_bounds: bool,
+        taylor_width_fraction: Option<f64>,
+    ) -> PyResult<Self> {
+        use crate::algorithms::global::CertifiedConfig;
+        let mut config = CertifiedConfig::new(&bounds, absolute_tolerance)
+            .map_err(super::ganesh_error)?
+            .with_taylor_bounds(taylor_bounds);
+        if let Some(point) = initial {
+            config = config
+                .with_seed_point(&point)
+                .map_err(super::ganesh_error)?;
+        }
+        if let Some(limit) = max_evaluations {
+            config = config.with_max_evaluations(limit);
+        }
+        if let Some(fraction) = taylor_width_fraction {
+            config = config
+                .with_taylor_width_fraction(fraction)
+                .map_err(super::ganesh_error)?;
+        }
+        Ok(Self(config))
+    }
+}
+
+#[cfg(feature = "certified")]
+impl PyCertifiedConfig {
+    /// Convert to the Rust certified minimizer configuration.
+    pub fn to_rust(&self) -> crate::algorithms::global::CertifiedConfig {
+        self.0.clone()
     }
 }
 
