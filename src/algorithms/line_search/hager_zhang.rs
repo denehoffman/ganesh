@@ -7,6 +7,10 @@ use crate::traits::{Gradient, LineSearch, LineSearchOutput, LineSearchResult, Li
 use std::marker::PhantomData;
 
 /// Generic Hager–Zhang approximate-Wolfe line search.
+///
+/// # References
+///
+/// - [Hager and Zhang (2005)](https://doi.org/10.1137/030601880) — The approximate-Wolfe line search.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct HagerZhangLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     delta: T,

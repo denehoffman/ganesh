@@ -291,6 +291,11 @@ where
 /// The swarm uses finite objective scores for personal and global bests, so if the budget
 /// runs out during initialization, the result includes the best finite particle evaluated
 /// so far. If the swarm has yet to find a finite score, the run returns the budget error.
+///
+/// # References
+///
+/// - [Kennedy and Eberhart (1995)](https://doi.org/10.1109/ICNN.1995.488968) — The particle swarm algorithm.
+/// - [Shi and Eberhart (1998)](https://doi.org/10.1109/ICEC.1998.699146) — The inertia-weight modification.
 #[derive(Clone, Debug)]
 pub struct PSO<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,

@@ -60,6 +60,10 @@ pub(crate) fn project_checked<T: RealScalar, B: LinearAlgebra<T>>(
 /// from the second projection and is within the configured absolute tolerance of the
 /// first set. The iterate change must also fall below that tolerance. An exhausted
 /// iteration limit reports a numerical error and supplies no infeasibility certificate.
+///
+/// # References
+///
+/// - [Boyle and Dykstra (1986)](https://doi.org/10.1007/978-1-4613-9940-7_3) — Projection onto an intersection of closed convex sets.
 #[derive(Clone, Debug)]
 pub struct IntersectionProjection<A, C, T: RealScalar = f64> {
     first: A,

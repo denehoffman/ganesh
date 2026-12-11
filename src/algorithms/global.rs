@@ -840,6 +840,15 @@ impl CertifiedCheckpoint {
 /// different upper bounds. [`StopReason::Converged`] certifies the requested absolute gap in
 /// objective units, while a budget stop or [`StopReason::SearchExhausted`] may leave a wider
 /// enclosure.
+///
+/// # References
+///
+/// - [Skelboe (1974)](https://doi.org/10.1007/BF01933121) — Interval subdivision.
+/// - [Moore (1976)](https://doi.org/10.1007/BF02241975) — Multivariate interval range search.
+/// - [Caprani and Madsen (1980)](https://doi.org/10.1007/BF02259640) — Mean-value interval enclosures.
+/// - [Hansen (1980), §§3 and 7](https://doi.org/10.1007/BF01396702) — Interval Taylor expansion and objective cutoffs.
+/// - [Rall (1983)](https://doi.org/10.1137/0514019) — Outward-rounded mean-value and Taylor forms.
+/// - [Csendes and Ratz (1997), Rule C](https://doi.org/10.1137/S0036142995281528) — Derivative-weighted split selection.
 #[derive(Debug, Default)]
 pub struct CertifiedMinimizer {
     search: Option<Arc<SearchState>>,

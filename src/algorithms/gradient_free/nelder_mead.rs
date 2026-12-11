@@ -319,6 +319,11 @@ where
 /// [`StopReason::EvaluationLimit`]. A checkpoint captured at that point lets you retry the
 /// step with a fresh budget. The run returns an error if the budget runs out before the starting
 /// simplex is ready.
+///
+/// # References
+///
+/// - [Nelder and Mead (1965)](https://doi.org/10.1093/comjnl/7.4.308) — The simplex method.
+/// - [Gao and Han (2012)](https://doi.org/10.1007/s10589-010-9329-3) — Dimension-dependent coefficients for adaptive mode.
 #[derive(Clone, Debug)]
 pub struct NelderMead<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     simplex: Vec<Vertex<T, B>>,

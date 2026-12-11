@@ -154,3 +154,10 @@ enclosure containing zero with width at most `1e-8`. After a budget stop or
 `SearchExhausted`, the width shows how much uncertainty remains about the
 minimum value. The same optimal value can occur at several parameter points.
 [Certified status](../src/algorithms/global.rs)
+
+With Taylor bounds enabled, the solver can tighten the natural enclosure
+using a midpoint value and a verified gradient over the box. When the box
+is narrow enough and a verified Hessian is available, a quadratic Taylor
+enclosure can further raise the lower bound. For the original interval
+subdivision papers, the mean-value and Taylor forms, and the derivative-based
+split rule, see the [certified search references](references.md#certified-global-minimization).

@@ -14,6 +14,10 @@ use std::marker::PhantomData;
 /// At that limit, an Armijo-decreasing step with a negative directional derivative
 /// is also accepted: a constrained minimum can occur before the strong-Wolfe
 /// curvature condition can be met. Interior steps must satisfy both conditions.
+///
+/// # References
+///
+/// - [Moré and Thuente (1994)](https://doi.org/10.1145/192115.192132) — Sufficient-decrease and curvature line search.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct MoreThuenteLineSearch<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     max_iterations: usize,

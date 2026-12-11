@@ -205,50 +205,11 @@
 //! * There should be more tests and documentation (as usual).
 //!
 //! ## Citations
-//! While this project does not currently have an associated paper, most of the algorithms it implements do, and they should be cited appropriately. Citations are also generally available in the documentation.
 //!
-//! ### ESS MCMC Sampler
-//! ```text
-//! @article{karamanis2020ensemble,
-//!   title = {Ensemble slice sampling: Parallel, black-box and gradient-free inference for correlated & multimodal distributions},
-//!   author = {Karamanis, Minas and Beutler, Florian},
-//!   journal = {arXiv preprint arXiv: 2002.06212},
-//!   year = {2020}
-//! }
-//! ```
-//!
-//! ### scikit-learn (used in constructing a Bayesian Mixture Model in the Global ESS step)
-//! ```text
-//! @article{scikit-learn,
-//!   title={Scikit-learn: Machine Learning in {P}ython},
-//!   author={Pedregosa, F. and Varoquaux, G. and Gramfort, A. and Michel, V.
-//!           and Thirion, B. and Grisel, O. and Blondel, M. and Prettenhofer, P.
-//!           and Weiss, R. and Dubourg, V. and Vanderplas, J. and Passos, A. and
-//!           Cournapeau, D. and Brucher, M. and Perrot, M. and Duchesnay, E.},
-//!   journal={Journal of Machine Learning Research},
-//!   volume={12},
-//!   pages={2825--2830},
-//!   year={2011}
-//! }
-//! ```
-//!
-//! ### AIES MCMC Sampler
-//! ```text
-//! @article{Goodman2010,
-//!   title = {Ensemble samplers with affine invariance},
-//!   volume = {5},
-//!   ISSN = {1559-3940},
-//!   url = {http://dx.doi.org/10.2140/camcos.2010.5.65},
-//!   DOI = {10.2140/camcos.2010.5.65},
-//!   number = {1},
-//!   journal = {Communications in Applied Mathematics and Computational Science},
-//!   publisher = {Mathematical Sciences Publishers},
-//!   author = {Goodman,  Jonathan and Weare,  Jonathan},
-//!   year = {2010},
-//!   month = jan,
-//!   pages = {65–80}
-//! }
-//! ```
+//! Cite the exact version of `ganesh` you used with the
+//! [software citation](https://github.com/denehoffman/ganesh/blob/main/CITATION.cff).
+//! The [algorithm references](https://github.com/denehoffman/ganesh/blob/main/docs/references.md)
+//! collect papers and BibTeX entries by method.
 #![warn(
     clippy::nursery,
     clippy::unwrap_used,

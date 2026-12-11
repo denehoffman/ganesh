@@ -146,6 +146,11 @@ struct Direction<T: RealScalar, B: LinearAlgebra<T>> {
 /// assert!((result.fit.fx + 0.5).abs() < 1e-12);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # References
+///
+/// - [Levitin and Polyak (1966)](https://doi.org/10.1016/0041-5553(66)90114-5) — Early gradient projection methods.
+/// - [Bertsekas (1976)](https://doi.org/10.1109/TAC.1976.1101194) — Armijo search along the segment to a projected gradient trial.
 #[derive(Clone, Debug)]
 pub struct ProjectedGradient<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     direction: Option<Direction<T, B>>,

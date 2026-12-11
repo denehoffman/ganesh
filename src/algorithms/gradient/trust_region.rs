@@ -190,6 +190,11 @@ where
 /// [`Algorithm::process`] returns the last accepted fit with
 /// [`crate::traits::StopReason::EvaluationLimit`]. The budget error propagates during
 /// initialization and when you use [`Self::run_steps`].
+///
+/// # References
+///
+/// - [Powell (1970)](https://doi.org/10.1016/B978-0-12-597050-1.50006-3) — The dogleg strategy.
+/// - [Nocedal and Wright (2006), chapter 4](https://doi.org/10.1007/978-0-387-40065-5) — The trust-region framework and the Cauchy and dogleg steps.
 #[derive(Clone, Debug)]
 pub struct TrustRegion<T: RealScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     x: Vector<T, B>,

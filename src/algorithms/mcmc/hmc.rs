@@ -86,7 +86,7 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> SupportsParameterNames for HMCConfig<
 /// leapfrog, and applies a Metropolis correction to the change in Hamiltonian.
 /// The step size and integration time stay fixed throughout the run, including
 /// warmup. Very long trajectories or a time close to an orbital period can
-/// give highly correlated draws. See [Neal (2011)](https://arxiv.org/abs/1206.1901).
+/// give highly correlated draws.
 ///
 /// The callback returns the log density and its gradient in sampling coordinates.
 /// If the model uses a change of variables, you can supply the transformed log
@@ -112,6 +112,11 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> SupportsParameterNames for HMCConfig<
 /// assert_eq!(result.dimension, (1, 500, 1));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # References
+///
+/// - [Duane et al. (1987)](https://doi.org/10.1016/0370-2693(87)91197-X) — The original hybrid Monte Carlo algorithm.
+/// - [Neal (2011)](https://doi.org/10.1201/b10905-6) — The fixed-trajectory Hamiltonian Monte Carlo formulation.
 #[derive(Clone, Debug)]
 pub struct HMC<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider> {
     rng: Rng,
