@@ -684,6 +684,14 @@ impl<T: RealScalar> ScalarBound<T> {
         })
     }
 
+    pub(crate) fn for_minimization(lower: T, upper: T) -> GaneshResult<Self> {
+        if lower == upper && lower.is_finite() {
+            Ok(Self::Both(lower, upper))
+        } else {
+            Self::new(lower, upper)
+        }
+    }
+
     pub(crate) fn limits(self) -> (T, T) {
         match self {
             Self::Unbounded => (-T::infinity(), T::infinity()),
@@ -742,6 +750,29 @@ where
         if bounds.is_empty() {
             return Err(GaneshError::ConfigError(
                 "bounds must contain at least one parameter".to_string(),
+            ));
+        }
+        Ok(Self {
+            bounds,
+            _provider: PhantomData,
+        })
+    }
+
+    /// Build an optimizer transform, allowing a closed singleton to fix a coordinate.
+    ///
+    /// # Errors
+    /// Returns a configuration error for invalid bounds or an empty box.
+    pub fn for_minimization<I>(bounds: I) -> GaneshResult<Self>
+    where
+        I: IntoIterator<Item = (T, T)>,
+    {
+        let bounds = bounds
+            .into_iter()
+            .map(|(lo, hi)| ScalarBound::for_minimization(lo, hi))
+            .collect::<GaneshResult<Vec<_>>>()?;
+        if bounds.is_empty() {
+            return Err(GaneshError::ConfigError(
+                "bounds must contain at least one parameter".into(),
             ));
         }
         Ok(Self {
@@ -812,8 +843,18 @@ where
             ScalarBound::Upper(upper) => -Self::lower_bounded_component(-upper, -internal),
             ScalarBound::Both(lower, upper) => {
                 let (scale, root) = Self::scaled_root(internal);
-                Self::center(lower, upper)
-                    + Self::half_width(lower, upper) * ((internal / scale) / root)
+                if lower == upper {
+                    return lower;
+                }
+                let value = Self::center(lower, upper)
+                    + Self::half_width(lower, upper) * ((internal / scale) / root);
+                if value < lower {
+                    lower
+                } else if value > upper {
+                    upper
+                } else {
+                    value
+                }
             }
         }
     }
@@ -830,6 +871,7 @@ where
                 let distance = upper - external;
                 (T::one() / distance - distance) / two
             }
+            ScalarBound::Both(lower, upper) if lower == upper => T::zero(),
             ScalarBound::Both(lower, upper) => {
                 let center = Self::center(lower, upper);
                 let width = Self::half_width(lower, upper);
@@ -884,6 +926,7 @@ where
             ScalarBound::Unbounded => T::one(),
             ScalarBound::Lower(_) => T::one() + internal / root,
             ScalarBound::Upper(_) => T::one() - internal / root,
+            ScalarBound::Both(lower, upper) if lower == upper => T::zero(),
             ScalarBound::Both(lower, upper) => {
                 let width = Self::half_width(lower, upper);
                 width / (base * root)
@@ -898,6 +941,7 @@ where
             ScalarBound::Unbounded => T::zero(),
             ScalarBound::Lower(_) => T::one() / denominator,
             ScalarBound::Upper(_) => -T::one() / denominator,
+            ScalarBound::Both(lower, upper) if lower == upper => T::zero(),
             ScalarBound::Both(lower, upper) => {
                 let width = Self::half_width(lower, upper);
                 -T::literal(3.0) * width * internal / (denominator * base)
