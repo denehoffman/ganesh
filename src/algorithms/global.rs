@@ -31,6 +31,53 @@ pub trait EnclosureObjective<U = (), E = Infallible> {
     /// # Errors
     /// Returns the objective's error if an enclosure cannot be computed.
     fn enclose(&self, domain: &[Interval], args: &U) -> Result<Interval, E>;
+
+    /// Optionally enclose the objective and all partial derivatives in the same call.
+    ///
+    /// `Some` requires a continuous objective on the box, differentiable in its
+    /// relative interior, with the returned intervals enclosing the corresponding
+    /// partial derivatives throughout that interior. Use `None` if this cannot be verified.
+    ///
+    /// # Errors
+    /// Returns an objective error if evaluation fails.
+    fn enclose_with_gradient(
+        &self,
+        domain: &[Interval],
+        args: &U,
+    ) -> Result<(Interval, Option<Vec<Interval>>), E> {
+        self.enclose(domain, args).map(|value| (value, None))
+    }
+
+    /// Optionally return a verified interval Hessian with the natural bounds.
+    /// A Hessian asserts twice-continuous differentiability on a neighborhood of
+    /// the supplied box in its varying coordinates. Its entries must enclose the
+    /// upper triangle in row-major order. Return `None` when the assertion or
+    /// an interval bound on the derivatives cannot be established.
+    ///
+    /// # Errors
+    /// Returns an objective error if evaluation fails.
+    fn enclose_with_hessian(
+        &self,
+        domain: &[Interval],
+        args: &U,
+    ) -> Result<CertifiedSecondOrder, E> {
+        let (value, gradient) = self.enclose_with_gradient(domain, args)?;
+        Ok(CertifiedSecondOrder {
+            value,
+            gradient,
+            hessian: None,
+        })
+    }
+}
+
+/// A natural objective bound and available derivative enclosures.
+pub struct CertifiedSecondOrder {
+    /// Enclosure of the objective over the whole supplied box.
+    pub value: Interval,
+    /// Partial derivatives in search coordinate order.
+    pub gradient: Option<Vec<Interval>>,
+    /// Symmetric Hessian in packed upper-triangular row order.
+    pub hessian: Option<Vec<Interval>>,
 }
 
 impl<F, U, E> EnclosureObjective<U, E> for F
@@ -48,6 +95,9 @@ pub struct CertifiedConfig {
     domain: Vec<Interval>,
     absolute_tolerance: f64,
     max_evaluations: Option<usize>,
+    seed_point: Option<Vec<Interval>>,
+    taylor_bounds: bool,
+    taylor_width_fraction: f64,
 }
 
 impl CertifiedConfig {
@@ -83,6 +133,9 @@ impl CertifiedConfig {
             domain,
             absolute_tolerance,
             max_evaluations: None,
+            seed_point: None,
+            taylor_bounds: false,
+            taylor_width_fraction: 0.5,
         })
     }
 
@@ -90,6 +143,36 @@ impl CertifiedConfig {
     pub const fn with_max_evaluations(mut self, limit: usize) -> Self {
         self.max_evaluations = Some(limit);
         self
+    }
+
+    /// Certify a starting candidate with one singleton evaluation before processing boxes.
+    ///
+    /// # Errors
+    /// Returns a configuration error for nonfinite coordinates, a dimension mismatch,
+    /// or a point outside the search box.
+    pub fn with_seed_point(mut self, point: &[f64]) -> GaneshResult<Self> {
+        self.seed_point = Some(seed_box(&self.domain, point)?);
+        Ok(self)
+    }
+
+    /// Use centered gradient and interval Taylor bounds where the objective supports them.
+    pub const fn with_taylor_bounds(mut self, enabled: bool) -> Self {
+        self.taylor_bounds = enabled;
+        self
+    }
+
+    /// Request Hessians only once each width is at most this fraction of the root width.
+    ///
+    /// # Errors
+    /// Returns an error for a fraction outside `(0, 1]`.
+    pub fn with_taylor_width_fraction(mut self, fraction: f64) -> GaneshResult<Self> {
+        if !fraction.is_finite() || fraction <= 0.0 || fraction > 1.0 {
+            return Err(GaneshError::ConfigError(
+                "the Taylor width fraction must be in (0, 1]".into(),
+            ));
+        }
+        self.taylor_width_fraction = fraction;
+        Ok(self)
     }
 }
 
@@ -116,6 +199,9 @@ pub struct CertifiedProgress {
     pub minimum: Option<Interval>,
     /// The evaluated singleton with the lowest upper objective endpoint, if available.
     pub best_sample: Option<CertifiedSample>,
+    /// Deepest tracked subdivision containing the best sample. When a sample
+    /// lies on a shared face, the first child is used.
+    pub best_sample_box: Option<Arc<[Interval]>>,
     /// Cumulative number of domain steps completed.
     pub domain_steps: usize,
     /// Cumulative calls on non-singleton boxes, including callback errors.
@@ -126,6 +212,25 @@ pub struct CertifiedProgress {
     pub pending_boxes: usize,
     /// Terminal boxes that could not be subdivided at binary64 precision.
     pub unresolved_boxes: usize,
+    /// Children pruned using their parent model before evaluating the objective on them.
+    pub children_pruned: usize,
+    /// Box and strip calls that returned a certified gradient enclosure.
+    pub gradient_enclosures: usize,
+    /// Whole-box calls that requested second derivatives.
+    pub hessian_evaluations: usize,
+    /// Whole-box calls that returned second derivatives.
+    pub hessian_enclosures: usize,
+    /// Boxes whose lower bound was improved by a Taylor enclosure.
+    pub taylor_improvements: usize,
+}
+
+/// A box whose lower bound does not exceed the final certified upper bound.
+#[derive(Clone, Debug)]
+pub struct CertifiedBox {
+    /// Closed box in external parameter order.
+    pub bounds: Arc<[Interval]>,
+    /// Certified lower bound for the objective on the box.
+    pub lower_bound: f64,
 }
 
 /// Callback status and final summary returned by [`CertifiedMinimizer`].
@@ -135,6 +240,8 @@ pub struct CertifiedStatus {
     pub message: StatusMessage,
     /// Certified bounds, sample, and work counts.
     pub progress: CertifiedProgress,
+    /// Remaining boxes, in ascending lower-bound order. Populated in the final summary.
+    pub viable_boxes: Vec<CertifiedBox>,
 }
 
 impl Status for CertifiedStatus {
@@ -210,17 +317,24 @@ struct SearchState {
     next_sequence: usize,
     upper: f64,
     unresolved_lower: f64,
+    terminal: Vec<PendingBox>,
+    seed_point: Option<Vec<Interval>>,
+    best_sample_sequence: Option<usize>,
     progress: CertifiedProgress,
 }
 
 impl SearchState {
-    fn new(root: &[Interval]) -> Self {
+    fn new(config: &CertifiedConfig) -> Self {
+        let root = &config.domain;
         let mut search = Self {
             root: root.to_vec(),
             pending: BinaryHeap::new(),
             next_sequence: 0,
             upper: f64::INFINITY,
             unresolved_lower: f64::INFINITY,
+            terminal: Vec::new(),
+            seed_point: config.seed_point.clone(),
+            best_sample_sequence: None,
             progress: CertifiedProgress {
                 pending_boxes: 1,
                 ..Default::default()
@@ -231,10 +345,11 @@ impl SearchState {
     }
 
     fn push(&mut self, domain: Vec<Interval>, lower: f64) {
+        let sequence = self.next_sequence;
         self.pending.push(PendingBox {
             domain,
             lower,
-            sequence: self.next_sequence,
+            sequence,
         });
         self.next_sequence = self.next_sequence.wrapping_add(1);
     }
@@ -264,72 +379,58 @@ impl SearchState {
         Ok(value)
     }
 
-    fn step<P, U, E>(
-        &mut self,
+    fn evaluate_gradient<P, U, E>(
         problem: &P,
         args: &U,
+        domain: &[Interval],
         budget: Option<&EvaluationBudget>,
-    ) -> GaneshResult<bool, E>
+        evaluations: &mut usize,
+    ) -> GaneshResult<(Interval, Option<Vec<Interval>>), E>
     where
         P: EnclosureObjective<U, E>,
     {
-        let Some(entry) = self.pending.peek_mut() else {
-            return Ok(false);
-        };
-        let singleton = Bisect::is_singleton(&entry.domain);
-        let box_value = Self::evaluate(
-            problem,
-            args,
-            &entry.domain,
-            budget,
-            if singleton {
-                &mut self.progress.singleton_evaluations
-            } else {
-                &mut self.progress.box_evaluations
-            },
-        )?;
-        let sample = if singleton {
-            Some((entry.domain.clone(), box_value))
-        } else if let Some(point) = entry.domain.midpoint() {
-            let value = Self::evaluate(
-                problem,
-                args,
-                &point,
-                budget,
-                &mut self.progress.singleton_evaluations,
-            )?;
-            Some((point, value))
-        } else {
-            None
-        };
+        if let Some(budget) = budget {
+            budget.reserve()?;
+        }
+        *evaluations = evaluations.saturating_add(1);
+        let (value, gradient) = problem
+            .enclose_with_gradient(domain, args)
+            .map_err(GaneshError::Evaluation)?;
+        if value.is_empty()
+            || gradient.as_ref().is_some_and(|gradient| {
+                gradient.len() != domain.len() || gradient.iter().any(|g| g.is_empty())
+            })
+        {
+            return Err(GaneshError::NumericalError(
+                "expected a nonempty objective and one nonempty derivative interval per coordinate"
+                    .into(),
+            ));
+        }
+        Ok((value, gradient))
+    }
 
-        // Keep this box and its inherited lower bound queued until all of its calls succeed.
-        let entry = PeekMut::pop(entry);
-        let lower = entry.lower.max(box_value.inf());
-        self.upper = self.upper.min(box_value.sup());
-        if let Some((point, value)) = sample {
-            self.upper = self.upper.min(value.sup());
-            if self
+    fn record_sample(&mut self, point: Vec<Interval>, value: Interval, entry: Option<&PendingBox>) {
+        self.upper = self.upper.min(value.sup());
+        if value.sup().is_finite()
+            && self
                 .progress
                 .best_sample
                 .as_ref()
                 .is_none_or(|best| value.sup() < best.value.sup())
-            {
-                self.progress.best_sample = Some(CertifiedSample {
-                    point: point.into(),
-                    value,
-                });
-            }
+        {
+            self.progress.best_sample = Some(CertifiedSample {
+                point: point.into(),
+                value,
+            });
+            self.progress.best_sample_box =
+                Some(Arc::from(entry.map_or(self.root.as_slice(), |entry| {
+                    entry.domain.as_slice()
+                })));
+            self.best_sample_sequence = entry.map(|entry| entry.sequence);
         }
-        if lower <= self.upper {
-            if let Some((left, right)) = entry.domain.bisect() {
-                self.push(left, lower);
-                self.push(right, lower);
-            } else {
-                self.unresolved_lower = self.unresolved_lower.min(lower);
-                self.progress.unresolved_boxes = self.progress.unresolved_boxes.saturating_add(1);
-            }
-        }
+    }
+
+    fn update_minimum(&mut self) {
         let queued_lower = self
             .pending
             .peek()
@@ -341,9 +442,360 @@ impl SearchState {
             minimum
         });
         self.progress.pending_boxes = self.pending.len();
+    }
+
+    fn step<P, U, E>(
+        &mut self,
+        problem: &P,
+        args: &U,
+        budget: Option<&EvaluationBudget>,
+        config: &CertifiedConfig,
+    ) -> GaneshResult<bool, E>
+    where
+        P: EnclosureObjective<U, E>,
+    {
+        if let Some(point) = self.seed_point.clone() {
+            let value = Self::evaluate(
+                problem,
+                args,
+                &point,
+                budget,
+                &mut self.progress.singleton_evaluations,
+            )?;
+            self.seed_point = None;
+            let containing_box = self
+                .pending
+                .iter()
+                .chain(&self.terminal)
+                .filter(|entry| contains_point(&entry.domain, &point))
+                .max()
+                .cloned();
+            self.record_sample(point, value, containing_box.as_ref());
+            self.update_minimum();
+            if self
+                .progress
+                .minimum
+                .is_some_and(|value| value.wid() <= config.absolute_tolerance)
+            {
+                return Ok(false);
+            }
+        }
+
+        let Some(entry) = self.pending.peek_mut() else {
+            return Ok(false);
+        };
+        let singleton = Bisect::is_singleton(&entry.domain);
+        let known_sample = self
+            .progress
+            .best_sample
+            .as_ref()
+            .filter(|sample| singleton && sample.point.as_ref() == entry.domain.as_slice());
+        let want_hessian =
+            !singleton
+                && config.taylor_bounds
+                && entry.domain.iter().zip(&self.root).all(|(&axis, &root)| {
+                    relative_width(axis, root) <= config.taylor_width_fraction
+                });
+        let (mut box_value, gradient, hessian) = if let Some(sample) = known_sample {
+            (sample.value, None, None)
+        } else if want_hessian {
+            if let Some(budget) = budget {
+                budget.reserve()?;
+            }
+            self.progress.box_evaluations = self.progress.box_evaluations.saturating_add(1);
+            self.progress.hessian_evaluations = self.progress.hessian_evaluations.saturating_add(1);
+            let order = problem
+                .enclose_with_hessian(&entry.domain, args)
+                .map_err(GaneshError::Evaluation)?;
+            let dimension = entry.domain.len();
+            if order.value.is_empty()
+                || order
+                    .gradient
+                    .as_ref()
+                    .is_some_and(|g| g.len() != dimension || g.iter().any(|d| d.is_empty()))
+                || order.hessian.as_ref().is_some_and(|h| {
+                    order.gradient.is_none()
+                        || h.len() != dimension * (dimension + 1) / 2
+                        || h.iter().any(|d| d.is_empty())
+                })
+            {
+                return Err(GaneshError::NumericalError(
+                    "invalid second-order enclosure or derivative shape".into(),
+                ));
+            }
+            if order.hessian.is_some() {
+                self.progress.hessian_enclosures =
+                    self.progress.hessian_enclosures.saturating_add(1);
+            }
+            (order.value, order.gradient, order.hessian)
+        } else if !singleton && config.taylor_bounds {
+            let (value, gradient) = Self::evaluate_gradient(
+                problem,
+                args,
+                &entry.domain,
+                budget,
+                &mut self.progress.box_evaluations,
+            )?;
+            (value, gradient, None)
+        } else {
+            (
+                Self::evaluate(
+                    problem,
+                    args,
+                    &entry.domain,
+                    budget,
+                    if singleton {
+                        &mut self.progress.singleton_evaluations
+                    } else {
+                        &mut self.progress.box_evaluations
+                    },
+                )?,
+                None,
+                None,
+            )
+        };
+        if gradient.is_some() {
+            self.progress.gradient_enclosures = self.progress.gradient_enclosures.saturating_add(1);
+        }
+        let viable = entry.lower.max(box_value.inf()) <= self.upper;
+        let second_order = hessian.is_some() && viable;
+        let midpoint_needed = !config.taylor_bounds
+            || viable
+                && (gradient.is_some()
+                    || self
+                        .progress
+                        .best_sample
+                        .as_ref()
+                        .is_none_or(|best| box_value.sup() < best.value.sup()));
+        let sample = if singleton {
+            Some((entry.domain.clone(), box_value))
+        } else if midpoint_needed {
+            let point = entry.domain.midpoint().expect("finite box has a midpoint");
+            let known = self
+                .progress
+                .best_sample
+                .as_ref()
+                .filter(|sample| sample.point.as_ref() == point.as_slice());
+            let (value, point_gradient) = if second_order {
+                Self::evaluate_gradient(
+                    problem,
+                    args,
+                    &point,
+                    budget,
+                    &mut self.progress.singleton_evaluations,
+                )?
+            } else {
+                let value = match known {
+                    Some(sample) => sample.value,
+                    None => Self::evaluate(
+                        problem,
+                        args,
+                        &point,
+                        budget,
+                        &mut self.progress.singleton_evaluations,
+                    )?,
+                };
+                (value, None)
+            };
+            if let Some(gradient) = &gradient {
+                let centered = mean_value(&entry.domain, &point, gradient, value);
+                box_value = box_value.intersection(centered);
+                if box_value.is_empty() {
+                    return Err(GaneshError::NumericalError(
+                        "the centered and natural enclosures do not overlap".into(),
+                    ));
+                }
+            }
+            if let Some((hessian, point_gradient)) =
+                hessian.as_deref().zip(point_gradient.as_deref())
+            {
+                let taylor = taylor_bound(&entry.domain, &point, value, point_gradient, hessian);
+                if !taylor.is_empty() && taylor.inf() > box_value.inf() {
+                    box_value = box_value.intersection(Interval::new(taylor.inf(), f64::INFINITY));
+                    if box_value.is_empty() {
+                        return Err(GaneshError::NumericalError(
+                            "the Taylor and natural enclosures do not overlap".into(),
+                        ));
+                    }
+                    self.progress.taylor_improvements =
+                        self.progress.taylor_improvements.saturating_add(1);
+                }
+            }
+            Some((point, value))
+        } else {
+            None
+        };
+
+        // Keep the parent queued until all of its enclosure calls succeed.
+        let entry = PeekMut::pop(entry);
+        let lower = entry.lower.max(box_value.inf());
+        self.upper = self.upper.min(box_value.sup());
+        let child_model = sample
+            .as_ref()
+            .zip(gradient.as_deref())
+            .filter(|((_, value), _)| value.inf().is_finite() && value.sup().is_finite());
+        if let Some((point, value)) = &sample {
+            self.record_sample(point.clone(), *value, Some(&entry));
+        }
+        if lower <= self.upper {
+            if let Some((left, right)) = bisect_box(
+                &entry.domain,
+                &self.root,
+                config.taylor_bounds,
+                gradient.as_deref(),
+            ) {
+                let track_sample = self.best_sample_sequence == Some(entry.sequence);
+                if track_sample {
+                    self.best_sample_sequence = None;
+                }
+                for child in [left, right] {
+                    let model_lower = child_model.map_or(lower, |((point, value), gradient)| {
+                        let bound = mean_value(&child, point, gradient, *value);
+                        if bound.is_empty() {
+                            lower
+                        } else {
+                            lower.max(bound.inf())
+                        }
+                    });
+                    if model_lower > self.upper {
+                        self.progress.children_pruned =
+                            self.progress.children_pruned.saturating_add(1);
+                        continue;
+                    }
+                    if track_sample && self.best_sample_sequence.is_none() {
+                        if let Some(sample) = &self.progress.best_sample {
+                            if contains_point(&child, &sample.point) {
+                                self.best_sample_sequence = Some(self.next_sequence);
+                                self.progress.best_sample_box = Some(Arc::from(child.as_slice()));
+                            }
+                        }
+                    }
+                    self.push(child, model_lower);
+                }
+            } else {
+                self.unresolved_lower = self.unresolved_lower.min(lower);
+                self.terminal.push(PendingBox { lower, ..entry });
+                self.progress.unresolved_boxes = self.progress.unresolved_boxes.saturating_add(1);
+            }
+        }
+        self.update_minimum();
         self.progress.domain_steps = self.progress.domain_steps.saturating_add(1);
         Ok(true)
     }
+}
+
+fn seed_box(domain: &[Interval], point: &[f64]) -> GaneshResult<Vec<Interval>> {
+    if point.len() != domain.len()
+        || point
+            .iter()
+            .zip(domain)
+            .any(|(&x, axis)| !x.is_finite() || x < axis.inf() || x > axis.sup())
+    {
+        return Err(GaneshError::ConfigError(
+            "the seed must be a finite point inside the search box".into(),
+        ));
+    }
+    Ok(point.iter().copied().map(Interval::singleton).collect())
+}
+
+fn mean_value(
+    domain: &[Interval],
+    center: &[Interval],
+    gradient: &[Interval],
+    value: Interval,
+) -> Interval {
+    domain
+        .iter()
+        .zip(center)
+        .zip(gradient)
+        .fold(value, |bound, ((&axis, &point), &slope)| {
+            bound + slope * (axis - point)
+        })
+}
+
+fn contains_point(domain: &[Interval], point: &[Interval]) -> bool {
+    domain
+        .iter()
+        .zip(point)
+        .all(|(axis, coordinate)| axis.inf() <= coordinate.inf() && coordinate.sup() <= axis.sup())
+}
+
+fn relative_width(axis: Interval, root: Interval) -> f64 {
+    if axis.is_singleton() {
+        0.0
+    } else if root.wid().is_finite() {
+        axis.wid() / root.wid()
+    } else {
+        (axis.sup() * 0.5 - axis.inf() * 0.5) / (root.sup() * 0.5 - root.inf() * 0.5)
+    }
+}
+
+fn taylor_bound(
+    domain: &[Interval],
+    point: &[Interval],
+    value: Interval,
+    gradient: &[Interval],
+    hessian: &[Interval],
+) -> Interval {
+    let deltas: Vec<_> = domain
+        .iter()
+        .zip(point)
+        .map(|(&axis, &center)| axis - center)
+        .collect();
+    let mut bound = value;
+    let mut remaining = hessian;
+    // Symmetry pairs the off-diagonal terms, so only diagonals carry a factor of one half.
+    for (i, &delta) in deltas.iter().enumerate() {
+        let (row, rest) = remaining.split_at(deltas.len() - i);
+        remaining = rest;
+        bound += gradient[i] * delta + row[0] * delta.sqr() * 0.5;
+        for (&other, &mixed) in deltas[i + 1..].iter().zip(&row[1..]) {
+            bound += mixed * delta * other;
+        }
+    }
+    bound
+}
+
+fn bisect_box(
+    domain: &[Interval],
+    root: &[Interval],
+    taylor: bool,
+    gradient: Option<&[Interval]>,
+) -> Option<(Vec<Interval>, Vec<Interval>)> {
+    let gradient = gradient.filter(|gradient| {
+        gradient
+            .iter()
+            .all(|g| g.inf().is_finite() && g.sup().is_finite())
+            && gradient.iter().any(|g| *g != Interval::ZERO)
+    });
+    let mut best = None;
+    for (i, (&axis, &original)) in domain.iter().zip(root).enumerate() {
+        let Some(split) = Bisect::bisect(&axis) else {
+            continue;
+        };
+        let log_width = |w: Interval| {
+            let width = w.wid();
+            if width.is_finite() {
+                width.log2()
+            } else {
+                (w.sup() * 0.5 - w.inf() * 0.5).log2() + 1.0
+            }
+        };
+        let score = match (taylor, gradient) {
+            (false, _) => axis.wid(),
+            (true, Some(gradient)) => log_width(axis) + gradient[i].abs().sup().log2(),
+            (true, None) => log_width(axis) - log_width(original),
+        };
+        if best.as_ref().is_none_or(|&(_, _, current)| score > current) {
+            best = Some((i, split, score));
+        }
+    }
+    let (i, (a, b), _) = best?;
+    let mut left = domain.to_vec();
+    let mut right = left.clone();
+    left[i] = a;
+    right[i] = b;
+    Some((left, right))
 }
 
 /// An in-memory checkpoint of a certified search.
@@ -351,6 +803,30 @@ impl SearchState {
 pub struct CertifiedCheckpoint {
     search: Option<Arc<SearchState>>,
     next_step: usize,
+    replacement_seed: Option<Vec<Interval>>,
+}
+
+impl CertifiedCheckpoint {
+    /// Original parameter box of the search, when initialized.
+    pub fn domain(&self) -> Option<&[Interval]> {
+        self.search.as_ref().map(|search| search.root.as_slice())
+    }
+
+    /// Verify a candidate at the start of the resumed run.
+    ///
+    /// The singleton call counts against the resumed budget. The incumbent
+    /// and existing bounds remain valid until the candidate is verified.
+    ///
+    /// # Errors
+    /// Returns a configuration error for an uninitialized search or a point
+    /// outside the original domain.
+    pub fn with_seed_point(mut self, point: &[f64]) -> GaneshResult<Self> {
+        let domain = self.domain().ok_or_else(|| {
+            GaneshError::ConfigError("the certified checkpoint has no initialized search".into())
+        })?;
+        self.replacement_seed = Some(seed_box(domain, point)?);
+        Ok(self)
+    }
 }
 
 /// A certified minimizer for finite parameter boxes.
@@ -386,6 +862,7 @@ impl CertifiedMinimizer {
         Ok(CertifiedCheckpoint {
             search: Some(Arc::clone(search)),
             next_step: search.progress.domain_steps,
+            replacement_seed: None,
         })
     }
 
@@ -393,6 +870,7 @@ impl CertifiedMinimizer {
         let status = CertifiedStatus {
             message: StatusMessage::default().set_initialized(),
             progress: search.progress.clone(),
+            viable_boxes: Vec::new(),
         };
         self.search = Some(search);
         self.budget = config.max_evaluations.map(EvaluationBudget::new);
@@ -416,7 +894,7 @@ where
         _: &(),
         config: &CertifiedConfig,
     ) -> GaneshResult<(), E> {
-        *status = self.start_run(Arc::new(SearchState::new(&config.domain)), config);
+        *status = self.start_run(Arc::new(SearchState::new(config)), config);
         Ok(())
     }
 
@@ -426,13 +904,13 @@ where
         problem: &P,
         status: &mut CertifiedStatus,
         args: &U,
-        _: &CertifiedConfig,
+        config: &CertifiedConfig,
     ) -> GaneshResult<(), E> {
         let search = self.search.as_mut().ok_or_else(|| {
             GaneshError::ConfigError("the certified search has not been initialized".into())
         })?;
         let search = Arc::make_mut(search);
-        let result = search.step(problem, args, self.budget.as_ref());
+        let result = search.step(problem, args, self.budget.as_ref(), config);
         status.progress = search.progress.clone();
         match result {
             Ok(true) => status.message.step(),
@@ -450,6 +928,13 @@ where
         status: &mut CertifiedStatus,
         config: &CertifiedConfig,
     ) -> ControlFlow<()> {
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|search| search.seed_point.is_some())
+        {
+            return ControlFlow::Continue(());
+        }
         if status
             .progress
             .minimum
@@ -478,7 +963,24 @@ where
         _: &(),
         _: &CertifiedConfig,
     ) -> GaneshResult<Self::Summary, E> {
-        Ok(status.clone())
+        let mut summary = status.clone();
+        if let Some(search) = &self.search {
+            let mut boxes: Vec<_> = search
+                .pending
+                .iter()
+                .chain(&search.terminal)
+                .filter(|entry| entry.lower <= search.upper)
+                .collect();
+            boxes.sort_unstable_by(|a, b| b.cmp(a));
+            summary.viable_boxes = boxes
+                .into_iter()
+                .map(|entry| CertifiedBox {
+                    bounds: Arc::from(entry.domain.as_slice()),
+                    lower_bound: entry.lower,
+                })
+                .collect();
+        }
+        Ok(summary)
     }
 
     fn reset(&mut self) {
@@ -501,6 +1003,7 @@ where
         CertifiedCheckpoint {
             search: self.search.clone(),
             next_step,
+            replacement_seed: None,
         }
     }
 
@@ -522,9 +1025,10 @@ where
                 "certified checkpoint step does not match completed work".into(),
             ));
         }
-        Ok((
-            self.start_run(Arc::clone(search), config),
-            checkpoint.next_step,
-        ))
+        let mut search = Arc::clone(search);
+        if let Some(point) = &checkpoint.replacement_seed {
+            Arc::make_mut(&mut search).seed_point = Some(point.clone());
+        }
+        Ok((self.start_run(search, config), checkpoint.next_step))
     }
 }
