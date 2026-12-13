@@ -452,6 +452,10 @@ impl<T: RealScalar, B: LinearAlgebra<T>> HistoryProducts<T, B> {
 
 /// Scalar- and linear-algebra-generic limited-memory BFGS optimizer with native box projection.
 ///
+/// The default callbacks check the gradient and projected gradient. A small decrease
+/// alone can occur far from a minimum on poorly scaled problems. Add
+/// [`LBFGSBFTerminator`] explicitly to stop on objective changes alone.
+///
 /// If a line search runs out of its [evaluation budget](crate::core::EvaluationBudget), the
 /// solver returns the last accepted fit with [`StopReason::EvaluationLimit`] and skips the final
 /// Hessian. This also applies when you resume from a checkpoint with the original objective and
@@ -629,7 +633,9 @@ where
             } else {
                 T::infinity()
             };
-            if breakpoints[index] < T::epsilon() {
+            // A steep slope can make the time to a distinct bound very small.
+            // Keep every positive time, just as BreakpointOrder does.
+            if breakpoints[index] <= T::zero() {
                 direction.set(index, T::zero());
             } else if gradient != T::zero() {
                 moving += 1;
@@ -825,21 +831,12 @@ where
         let mut projected = self.gradient.clone();
         if let Some(bounds) = bounds {
             for (index, bound) in bounds.iter().copied().enumerate() {
-                let at_lower = match bound {
-                    ScalarBound::Lower(lower) | ScalarBound::Both(lower, _) => {
-                        self.x.get(index) <= lower + T::epsilon().sqrt()
-                    }
-                    _ => false,
-                };
-                let at_upper = match bound {
-                    ScalarBound::Upper(upper) | ScalarBound::Both(_, upper) => {
-                        self.x.get(index) >= upper - T::epsilon().sqrt()
-                    }
-                    _ => false,
-                };
-                if (at_lower && projected.get(index) > T::zero())
-                    || (at_upper && projected.get(index) < T::zero())
-                {
+                // Iterates are clipped. An absolute slack here can classify both bounds
+                // as active on a narrow interval and hide a feasible descent direction.
+                let (lower, upper) = bound.limits();
+                let x = self.x.get(index);
+                let gradient = projected.get(index);
+                if (x <= lower && gradient > T::zero()) || (x >= upper && gradient < T::zero()) {
                     projected.set(index, T::zero());
                 }
             }
@@ -1194,7 +1191,6 @@ where
 
     fn default_callbacks() -> Callbacks<Self, P, GradientStatus<T, B>, U, E, Self::Config> {
         Callbacks::empty()
-            .with_terminator(LBFGSBFTerminator::default())
             .with_terminator(LBFGSBGTerminator::default())
             .with_terminator(LBFGSBInfNormGTerminator::default())
     }
@@ -1469,6 +1465,27 @@ mod tests {
     }
 
     #[test]
+    fn default_stopping_does_not_mistake_a_small_decrease_for_stationarity() {
+        struct Bowl(f64);
+        impl CostFunction for Bowl {
+            fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
+                let dx = x.get(0) - 1.0;
+                let dy = x.get(1) - 3.0;
+                Ok(1e10_f64.mul_add(dy * dy, dx.mul_add(dx, self.0)))
+            }
+        }
+        impl Gradient for Bowl {}
+        for offset in [-1e6, 0.0] {
+            let fit = LBFGSB::<f64>::default()
+                .process_default(&Bowl(offset), &(), [0.0, 0.0])
+                .unwrap();
+            assert!(fit.message.success(), "{}", fit.message);
+            assert!((fit.x.get(0) - 1.0).abs() < 1e-5, "{:?}", fit.x);
+            assert!((fit.x.get(1) - 3.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
     fn stationary_start_converges_even_when_there_is_no_descent_step() {
         let fit = LBFGSB::<f64>::default()
             .process_with_default_callbacks(
@@ -1588,6 +1605,39 @@ mod tests {
             assert_eq!(result.evals.f(), 1);
             assert_eq!(result.evals.g(), 1);
         }
+    }
+
+    #[test]
+    fn lbfgsb_does_not_project_away_descent_across_a_narrow_box() {
+        const WIDTH: f64 = 1e-9;
+        struct Narrow;
+        impl CostFunction for Narrow {
+            fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, Infallible> {
+                Ok((x.get(0) / WIDTH - 0.75).powi(2))
+            }
+        }
+        impl Gradient for Narrow {
+            fn gradient(&self, x: &Vector, _: &()) -> Result<Vector, Infallible> {
+                Ok(Vector::from_vec(vec![
+                    2.0 * (x.get(0) / WIDTH - 0.75) / WIDTH,
+                ]))
+            }
+        }
+        let config = LBFGSBConfig::<f64>::default()
+            .with_bounds([(0.0, WIDTH)])
+            .unwrap()
+            .with_error_mode(LBFGSBErrorMode::Skip);
+        let fit = LBFGSB::<f64>::default()
+            .process_with_default_callbacks(&Narrow, &(), [0.0], config)
+            .unwrap();
+        assert!(fit.message.success(), "{}", fit.message);
+        assert!(
+            fit.fx < 1e-14,
+            "x = {:?}, f = {}, {}",
+            fit.x,
+            fit.fx,
+            fit.message
+        );
     }
 
     #[test]
