@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.1](https://github.com/denehoffman/ganesh/compare/v0.32.0...v0.32.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* Correct L-BFGS-B stopping and frozen-chain diagnostics ([#108](https://github.com/denehoffman/ganesh/issues/108)) ([dd2af53](https://github.com/denehoffman/ganesh/commit/dd2af53b55186ea037c39bc69e57eb900d352090))
+* **lbfgsb:** Prevent false convergence on scaled and narrow problems ([84e704b](https://github.com/denehoffman/ganesh/commit/84e704b7f7cb3e147b2ee07f3eda81eb289352bb))
+* **mcmc:** Withhold precision estimates for frozen split chains ([c1c5003](https://github.com/denehoffman/ganesh/commit/c1c5003209d5adf11a13159717cca2a527de57ad))
+
 ## [0.32.0](https://github.com/denehoffman/ganesh/compare/v0.31.0...v0.32.0) (2026-12-11)
 
 
