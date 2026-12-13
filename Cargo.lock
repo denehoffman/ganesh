@@ -466,6 +466,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
+name = "fpmath"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9257efc836b1fe3f741279666a5cb3f07de0df811999630ad1734849f18240d7"
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -859,10 +865,11 @@ dependencies = [
 
 [[package]]
 name = "maryada"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58c218ac20da44bfe04772c94587bfbe103923b08475301a734acb3199a51fb2"
+checksum = "9bdcf730e8868b5882b7bb535777914d65801159239f02fd282ca0a20a07474e"
 dependencies = [
+ "fpmath",
  "libm",
  "nalgebra",
 ]
