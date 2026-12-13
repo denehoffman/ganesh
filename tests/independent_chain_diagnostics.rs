@@ -108,7 +108,9 @@ fn degenerate_draws_do_not_look_like_convergence() {
     let result = independent_chain_diagnostics(&separated).unwrap();
     assert_eq!(result.r_hat(), Some(f64::INFINITY));
     assert_eq!(result.folded_r_hat, None);
-    assert_eq!(result.ess_bulk, Some(4.0));
+    assert_eq!(result.ess_bulk, None);
+    assert_eq!(result.ess_tail, None);
+    assert_eq!(result.mcse_mean, None);
 }
 
 #[test]

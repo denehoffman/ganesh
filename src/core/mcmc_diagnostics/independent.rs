@@ -48,7 +48,8 @@ impl IndependentChainDiagnostics {
 /// standard deviation for the MCSE use all draws. The mean MCSE uses the ESS of
 /// the original split draws and assumes a finite variance of the target quantity.
 /// ESS and MCSE need at least twelve draws per chain to estimate autocorrelation
-/// beyond the initial lag pair.
+/// beyond the initial lag pair. With no within-chain variation in the split
+/// draws, between-chain differences alone cannot estimate ESS or MCSE.
 /// The method follows [Vehtari et al. (2021)](https://arxiv.org/abs/1903.08008).
 ///
 /// # Errors
@@ -231,7 +232,7 @@ fn effective_sample_size(values: &[Float], fft: &mut AutocovarianceFft) -> Optio
     let within = (autocovariance[0] / normalization) * steps as Float / (steps - 1) as Float;
     let (_, between) = mean_and_variance(&means);
     let variance = autocovariance[0] / normalization + between;
-    if variance <= 0.0 {
+    if within <= 0.0 || variance <= 0.0 {
         return None;
     }
 
