@@ -972,6 +972,9 @@ where
         config: &LBFGSBConfig<T, L, B>,
     ) -> ControlFlow<()> {
         let projected = algorithm.projected_gradient(config.bounds.as_deref());
+        if !projected.all_finite() {
+            return ControlFlow::Continue(());
+        }
         let mut norm = T::zero();
         for index in 0..projected.len() {
             let value = projected.get(index).abs();
