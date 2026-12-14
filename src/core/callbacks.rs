@@ -75,6 +75,7 @@ where
 #[derive(Clone)]
 pub struct Callbacks<A, P, S, U, E, C> {
     callbacks: Vec<CallbackLike<A, P, S, U, E, C>>,
+    initial_terminators: Vec<CallbackLike<A, P, S, U, E, C>>,
     run_observers: Vec<Box<dyn RunObserver<S>>>,
 }
 impl<A, P, S, U, E, C> Callbacks<A, P, S, U, E, C>
@@ -86,8 +87,43 @@ where
     pub const fn empty() -> Self {
         Self {
             callbacks: Vec::new(),
+            initial_terminators: Vec::new(),
             run_observers: Vec::new(),
         }
+    }
+
+    /// Test a condition once on the initialized or restored algorithm, before stepping.
+    ///
+    /// After ordinary [`Terminator::check_on_start`] hooks, this calls
+    /// [`Terminator::check_for_termination`] with the next step index. Use it
+    /// for conditions defined at the initial point, such as a projected
+    /// gradient tolerance on a warm start. Step counters and tests of
+    /// changes between iterates require a completed step. Register a
+    /// separate [`Self::with_terminator`] for checks after each step.
+    pub fn with_initial_terminator<T>(mut self, terminator: T) -> Self
+    where
+        T: Terminator<A, P, S, U, E, C> + 'static,
+    {
+        self.initial_terminators
+            .push(CallbackLike::Terminator(Box::new(terminator)));
+        self
+    }
+
+    pub(crate) fn check_initial_state(
+        &mut self,
+        next_step: usize,
+        algorithm: &mut A,
+        problem: &P,
+        status: &mut S,
+        args: &U,
+        config: &C,
+    ) -> ControlFlow<()> {
+        self.check_on_start(next_step, status)?;
+        self.initial_terminators
+            .iter_mut()
+            .try_for_each(|callback| {
+                callback.callback(next_step, algorithm, problem, status, args, config)
+            })
     }
 
     /// Return the set of [`Callbacks`] with an additional [`Terminator`] added.

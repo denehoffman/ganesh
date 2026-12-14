@@ -62,6 +62,14 @@ pub(crate) fn ganesh_error(error: crate::error::GaneshError) -> PyErr {
 /// Declarative submodule for downstream `pyo3` modules.
 #[pyo3::pymodule(submodule)]
 pub mod ganesh {
+    #[pymodule_export]
+    use super::py_independent_chain_diagnostics;
+    #[pymodule_export]
+    use super::{
+        PyIndependentChainDiagnostics as IndependentChainDiagnostics,
+        PyMCMCDiagnostics as MCMCDiagnostics,
+    };
+
     #[cfg(feature = "certified")]
     #[pymodule_export]
     use super::PyCertifiedConfig as CertifiedConfig;

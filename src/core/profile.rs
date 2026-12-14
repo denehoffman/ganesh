@@ -189,6 +189,44 @@ impl<T: RealScalar, B: LinearAlgebra<T>> ProfileLikelihood<T, B> {
             Init = Vector<T, B>,
         >,
     {
+        self.scan_with(
+            problem,
+            args,
+            reference,
+            targets,
+            |projected, target, bounds, initial| {
+                let config =
+                    configure(target, bounds).map_err(GaneshError::with_evaluation_error)?;
+                optimizer.process_with_default_callbacks(projected, args, initial.clone(), config)
+            },
+        )
+    }
+
+    /// Run a profile with a custom conditional fit, for example to apply
+    /// problem-specific termination criteria to each nuisance minimization.
+    /// The callback receives the projected objective, requested target, nuisance
+    /// bounds, and warm start. It must return a summary in nuisance coordinates.
+    /// A one-parameter problem is evaluated directly without calling the callback.
+    ///
+    /// # Errors
+    /// As in [`Self::scan`], invalid reference geometry fails the scan, while
+    /// conditional errors remain attached to the corresponding grid points.
+    pub fn scan_with<P, U, E>(
+        &self,
+        problem: &P,
+        args: &U,
+        reference: &MinimizationSummary<T, B>,
+        targets: impl IntoIterator<Item = T>,
+        mut refit: impl FnMut(
+            &AffineObjective<'_, P, T, B>,
+            T,
+            &[(T, T)],
+            &Vector<T, B>,
+        ) -> GaneshResult<MinimizationSummary<T, B>, E>,
+    ) -> GaneshResult<ProfileSummary<T, B, E>>
+    where
+        P: CostFunction<T, B, U, E> + ?Sized,
+    {
         let dimension = self.coefficients.len();
         check_dimension(
             "reference profile coordinates",
@@ -248,16 +286,9 @@ impl<T: RealScalar, B: LinearAlgebra<T>> ProfileLikelihood<T, B> {
                 let mut offset = Vector::zeros(dimension);
                 offset.set(pivot, eliminated);
                 let (fit, parameters) = if let Some(linear) = &linear {
-                    let config = configure(target, &nuisance_bounds)
-                        .map_err(GaneshError::with_evaluation_error)?;
                     let map = AffineMap::new(linear.clone(), offset)
                         .map_err(GaneshError::with_evaluation_error)?;
-                    let fit = optimizer.process_with_default_callbacks(
-                        &map.project(problem),
-                        args,
-                        initial.clone(),
-                        config,
-                    )?;
+                    let fit = refit(&map.project(problem), target, &nuisance_bounds, initial)?;
                     let parameters = map.to_external(&fit.x).ok();
                     (fit, parameters)
                 } else {
@@ -349,7 +380,7 @@ fn reference_bounds<T: RealScalar, B: LinearAlgebra<T>>(
             .iter()
             .map(|&bound| {
                 let (lower, upper) = bound.limits();
-                ScalarBound::new(lower, upper).map(ScalarBound::limits)
+                ScalarBound::for_minimization(lower, upper).map(ScalarBound::limits)
             })
             .collect::<GaneshResult<Vec<_>>>()?
     } else {

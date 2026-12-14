@@ -1,5 +1,8 @@
 use numpy::{PyArray1, PyArray2, PyArray3};
-use pyo3::prelude::*;
+use pyo3::{
+    exceptions::{PyKeyError, PyValueError},
+    prelude::*,
+};
 
 use crate::{
     core::{EvalCounts, MCMCSummary, MinimizationSummary, MultiStartSummary, Uncertainty},
@@ -7,7 +10,7 @@ use crate::{
     NalgebraProvider,
 };
 
-use super::numeric::{matrix_to_py, vector_to_py};
+use super::numeric::{extract_matrix, matrix_to_py, vector_to_py};
 
 /// Python-facing evaluation counts.
 #[pyclass(name = "EvalCounts", frozen, from_py_object)]
@@ -229,6 +232,90 @@ impl From<MultiStartSummary<f64, NalgebraProvider>> for PyMultiStartSummary {
     }
 }
 
+/// Per-parameter estimates from a single retained run, in parameter order.
+/// Unavailable estimates are NaN. For comparisons across independent runs
+/// use ``independent_chain_diagnostics`` instead.
+#[pyclass(name = "MCMCDiagnostics", frozen, from_py_object)]
+#[derive(Clone)]
+pub struct PyMCMCDiagnostics {
+    inner: crate::core::MCMCDiagnostics,
+    draws: usize,
+}
+
+#[pymethods]
+impl PyMCMCDiagnostics {
+    /// Integrated autocorrelation time in selected draws, using the Sokal window.
+    #[getter]
+    fn autocorrelation_times(&self, py: Python<'_>) -> Py<PyArray1<f64>> {
+        // ganesh computes ESS as N / tau. Recover tau without repeating the FFT.
+        vector_to_py(
+            py,
+            self.inner
+                .ess
+                .iter()
+                .map(|ess| self.draws as f64 / ess)
+                .collect(),
+        )
+    }
+
+    /// Selected walker-draw count divided by integrated autocorrelation time.
+    #[getter]
+    fn ess(&self, py: Python<'_>) -> Py<PyArray1<f64>> {
+        vector_to_py(py, self.inner.ess.as_slice().to_vec())
+    }
+
+    /// Classical split R-hat, floored at one. Interacting walkers are
+    /// dependent, so this cannot establish convergence of an ensemble.
+    #[getter]
+    fn r_hat(&self, py: Python<'_>) -> Py<PyArray1<f64>> {
+        vector_to_py(py, self.inner.r_hat.as_slice().to_vec())
+    }
+}
+
+/// Diagnostics for one scalar statistic across independent runs.
+/// An unavailable estimate is None. Separated frozen chains can have infinite R-hat.
+#[pyclass(name = "IndependentChainDiagnostics", frozen, get_all, from_py_object)]
+#[derive(Clone, Copy)]
+pub struct PyIndependentChainDiagnostics {
+    /// Maximum of the available rank-normalized and folded estimates.
+    r_hat: Option<f64>,
+    /// Rank-normalized split R-hat.
+    rank_r_hat: Option<f64>,
+    /// Folded rank-normalized split R-hat.
+    folded_r_hat: Option<f64>,
+    /// Bulk effective sample size.
+    ess_bulk: Option<f64>,
+    /// Minimum ESS of the 5% and 95% tail indicators.
+    ess_tail: Option<f64>,
+    /// Monte Carlo standard error of the mean in the original units.
+    mcse_mean: Option<f64>,
+}
+
+/// Diagnose a scalar series with shape (independent runs, retained draws).
+///
+/// Supply at least two equal-length finite chains after warmup. Each needs
+/// four draws for split R-hat and twelve for ESS and MCSE. For interacting
+/// walkers, use one scalar per sweep from each independently run ensemble.
+/// Walkers within one ensemble cannot serve as independent runs.
+#[pyfunction(name = "independent_chain_diagnostics", signature = (chains: "Sequence[Sequence[float]] | numpy.typing.NDArray[numpy.float64]"))]
+pub fn py_independent_chain_diagnostics(
+    py: Python<'_>,
+    chains: &Bound<'_, PyAny>,
+) -> PyResult<PyIndependentChainDiagnostics> {
+    let chains = extract_matrix(chains)?;
+    let d = py
+        .detach(|| crate::core::independent_chain_diagnostics(&chains))
+        .map_err(super::ganesh_error)?;
+    Ok(PyIndependentChainDiagnostics {
+        r_hat: d.r_hat(),
+        rank_r_hat: d.rank_r_hat,
+        folded_r_hat: d.folded_r_hat,
+        ess_bulk: d.ess_bulk,
+        ess_tail: d.ess_tail,
+        mcse_mean: d.mcse_mean,
+    })
+}
+
 /// Python-facing MCMC result.
 #[pyclass(name = "MCMCSummary", frozen, from_py_object)]
 #[derive(Clone)]
@@ -238,6 +325,81 @@ pub struct PyMCMCSummary {
 
 #[pymethods]
 impl PyMCMCSummary {
+    /// Retained draws of one named parameter, shaped (walkers, draws).
+    #[pyo3(signature = (name) -> "numpy.typing.NDArray[numpy.float64]")]
+    fn trace(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyArray2<f64>>> {
+        let names = self
+            .inner
+            .parameter_names
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("MCMC summary has no parameter names"))?;
+        let index = names
+            .iter()
+            .position(|n| n == name)
+            .ok_or_else(|| PyKeyError::new_err(name.to_owned()))?;
+        let (walkers, steps, _) = self.inner.dimension;
+        let values = self
+            .inner
+            .chain
+            .iter()
+            .flatten()
+            .map(|point| point.get(index))
+            .collect();
+        matrix_to_py(py, walkers, steps, values)
+    }
+
+    /// Actual accepted / proposed ratios for each walker, including warmup.
+    /// A walker with no proposals has rate NaN.
+    #[getter]
+    fn acceptance_rates(&self, py: Python<'_>) -> Py<PyArray1<f64>> {
+        vector_to_py(
+            py,
+            self.inner
+                .sampling
+                .proposals
+                .iter()
+                .map(|counts| counts.acceptance_rate().unwrap_or(f64::NAN))
+                .collect(),
+        )
+    }
+
+    /// Total accepted divided by total proposed, including warmup.
+    /// This weights walkers by proposal count and is NaN without proposals.
+    #[getter]
+    fn mean_acceptance_rate(&self) -> f64 {
+        let (accepted, proposed) = self
+            .inner
+            .sampling
+            .proposals
+            .iter()
+            .fold((0.0, 0.0), |(a, p), c| {
+                (a + c.accepted as f64, p + c.proposed as f64)
+            });
+        accepted / proposed
+    }
+
+    /// Estimate autocorrelation, ESS and classical split R-hat from this run.
+    /// Discard and thin apply to already retained draws, independently per walker.
+    #[pyo3(signature = (*, discard=0, thin=1))]
+    fn diagnostics(
+        &self,
+        py: Python<'_>,
+        discard: usize,
+        thin: usize,
+    ) -> PyResult<PyMCMCDiagnostics> {
+        let (walkers, steps, _) = self.inner.dimension;
+        if thin == 0 || discard >= steps {
+            return Err(PyValueError::new_err(
+                "thin must be positive and discard must leave at least one draw",
+            ));
+        }
+        let inner = py.detach(|| self.inner.diagnostics(Some(discard), Some(thin)));
+        Ok(PyMCMCDiagnostics {
+            inner,
+            draws: walkers * (steps - discard).div_ceil(thin),
+        })
+    }
+
     #[getter]
     const fn dimension(&self) -> (usize, usize, usize) {
         self.inner.dimension

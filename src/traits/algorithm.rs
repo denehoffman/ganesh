@@ -204,7 +204,9 @@ where
         status.set_message().clear_run_stop();
         callbacks.observe_run(RunPhase::Started, current_step, status);
         if algorithm.check_termination(status, config).is_break()
-            || callbacks.check_on_start(current_step, status).is_break()
+            || callbacks
+                .check_initial_state(current_step, algorithm, problem, status, args, config)
+                .is_break()
         {
             (StopReason::Callback, current_step)
         } else {

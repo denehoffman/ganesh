@@ -1,7 +1,9 @@
 use std::cell::Cell;
 
 use ganesh::{
-    algorithms::gradient::{ConjugateGradient, LBFGSBConfig, LBFGSBErrorMode, LBFGSB},
+    algorithms::gradient::{
+        ConjugateGradient, LBFGSBConfig, LBFGSBErrorMode, LBFGSBInfNormGTerminator, LBFGSB,
+    },
     core::{
         profile::{ProfileFit, ProfileLikelihood, ProfileOutcome},
         Callbacks, MaxSteps,
@@ -225,4 +227,80 @@ fn affine_scan_supports_single_precision_and_multiple_backends() {
     check_single_precision_affine::<NalgebraProvider>();
     #[cfg(feature = "backend-ndarray")]
     check_single_precision_affine::<ganesh::NdArrayProvider>();
+}
+
+#[test]
+fn fixed_nuisance_bound_survives_a_profile_scan() {
+    let problem = ValueGradientObjective::new(|x: &Vector, _: &()| (x.dot(x), x.scale(2.0)));
+    let mut solver = LBFGSB::<f64>::default();
+    let reference = solver
+        .process_with_default_callbacks(
+            &problem,
+            &(),
+            [0.0, 1.0],
+            LBFGSBConfig::default()
+                .with_bounds([(-2.0, 2.0), (1.0, 1.0)])
+                .unwrap()
+                .with_error_mode(LBFGSBErrorMode::Skip),
+        )
+        .unwrap();
+    let profile = ProfileLikelihood::parameter(2, 0)
+        .unwrap()
+        .scan(
+            &problem,
+            &(),
+            &reference,
+            [-0.5, 0.5],
+            &mut solver,
+            |_, bounds| {
+                assert_eq!(bounds, &[(1.0, 1.0)]);
+                Ok(LBFGSBConfig::default()
+                    .with_bounds(bounds.iter().copied())?
+                    .with_error_mode(LBFGSBErrorMode::Skip))
+            },
+        )
+        .unwrap();
+    for point in profile.points {
+        let conditional = fitted(&point.outcome);
+        assert_eq!(conditional.parameters.get(1), 1.0);
+        assert_eq!(conditional.cost_increment, 0.25);
+    }
+}
+
+#[test]
+fn profile_can_stop_at_a_stationary_warm_start_before_the_line_search() {
+    let problem = ValueGradientObjective::new(|x: &Vector, _: &()| {
+        let d = x.get(1) - 1.0;
+        (x.get(0).powi(2) + d * d, [2.0 * x.get(0), 2.0 * d].into())
+    });
+    let mut reference = LBFGSB::<f64>::default()
+        .process_default(&problem, &(), [0.0, 1.0])
+        .unwrap();
+    // The nuisance optimum is independent of the coordinate being profiled.
+    reference.x.set(1, 1.0 + f64::EPSILON);
+    let profile = ProfileLikelihood::parameter(2, 0)
+        .unwrap()
+        .scan_with(
+            &problem,
+            &(),
+            &reference,
+            [1.0, 1.0, 2.0],
+            |projected, _, _, initial| {
+                LBFGSB::<f64>::default().process(
+                    projected,
+                    &(),
+                    initial.clone(),
+                    LBFGSBConfig::default().with_error_mode(LBFGSBErrorMode::Skip),
+                    LBFGSB::<f64>::default_callbacks()
+                        .with_initial_terminator(LBFGSBInfNormGTerminator::default()),
+                )
+            },
+        )
+        .unwrap();
+    for point in profile.points {
+        let fit = fitted(&point.outcome);
+        assert_eq!(fit.fit.evals.g(), 1);
+        assert_eq!(fit.fit.message.completed_steps(), Some(0));
+        assert_eq!(fit.cost_increment, point.target.powi(2));
+    }
 }
