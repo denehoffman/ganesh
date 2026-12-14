@@ -946,9 +946,18 @@ mod transition_tests {
     }
 
     #[test]
-    fn ess_differential_uses_updated_complement_with_three_walkers() {
-        let init: Vec<Vector> = vec![[0.0, 0.0].into(), [1.0, 0.0].into(), [0.0, 1.0].into()];
-        let result = ESS::<f64>::new(Some(42))
+    fn ess_differential_uses_updated_complement_with_four_walkers() {
+        let init: Vec<Vector> = vec![
+            [0.0, 0.0].into(),
+            [1.0, 0.0].into(),
+            [0.0, 1.0].into(),
+            [1.5, 2.0].into(),
+        ];
+        let seed = 42;
+        let mut order = [0, 1, 2, 3];
+        Rng::with_seed(seed).shuffle(&mut order);
+        let (first, second) = order.split_at(2);
+        let result = ESS::<f64>::new(Some(seed))
             .process(
                 &StandardNormal,
                 &(),
@@ -957,17 +966,21 @@ mod transition_tests {
                 Callbacks::empty().with_terminator(MaxSteps(1)),
             )
             .unwrap();
-        for (i, initial_position) in init.iter().enumerate() {
-            let j = (i + 1) % 3;
-            let k = (i + 2) % 3;
-            let direction =
-                result.chain[j][usize::from(j < i)].sub(&result.chain[k][usize::from(k < i)]);
-            let displacement = result.chain[i][1].sub(initial_position);
-            assert!(displacement.norm() > 0.0);
-            assert!(
-                parallel(&displacement, &direction),
-                "walker {i} used a stale complement"
-            );
+        for (active, complement, complement_step) in [(first, second, 0), (second, first, 1)] {
+            let j = complement[0];
+            let k = complement[1];
+            let direction = result.chain[j][complement_step].sub(&result.chain[k][complement_step]);
+            if complement_step == 1 {
+                assert!(!parallel(&direction, &init[j].sub(&init[k])));
+            }
+            for &i in active {
+                let displacement = result.chain[i][1].sub(&init[i]);
+                assert!(displacement.norm() > 0.0);
+                assert!(
+                    parallel(&displacement, &direction),
+                    "walker {i} used a stale complement"
+                );
+            }
         }
     }
 

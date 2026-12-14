@@ -358,6 +358,12 @@ AIES and ESS default to 4,000 ensemble steps, though you can pass a fresh callba
 `MaxSteps(n)` to `process` if you want a different limit. ESS also has a separate
 `with_max_shrink_steps` setting for the slice search within each ensemble step.
 
+When ESS uses only differential or Gaussian directions, start at least `d + 2`
+walkers that affinely span the `d`-dimensional sampling space. With `d + 1`
+walkers those directions preserve the starting simplex's signed volume. The
+default move is differential. A global move that always falls back to Gaussian
+directions because there are too few walkers follows the same minimum.
+
 AIES and ESS take a `LogDensity` defined in external coordinates and report draws in those
 same coordinates. Internally, the samplers add the log absolute Jacobian determinant of the
 transform, so including that correction in the density callback would count it twice.
