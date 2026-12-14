@@ -284,6 +284,31 @@ aies = ganesh.AIESConfig(
 limit = ganesh.MaxSteps(20_000)
 ```
 
+For a named `MCMCSummary` returned by the extension, `result.trace("slope")`
+selects a `(walkers, retained draws)` array. `result.acceptance_rates` and
+`result.mean_acceptance_rate` use the proposal counters including warmup.
+`result.diagnostics(discard=0, thin=1)` computes `autocorrelation_times`,
+`ess` and classical split `r_hat` in parameter order on the selected stored
+draws. Unavailable estimates in these arrays are `NaN`.
+
+To compare independent runs of a scalar statistic, supply equal-length
+rows after warmup. For example, for several independent HMC fits with
+one walker each, use
+
+```python
+import numpy as np
+
+slopes = np.stack([run.trace("slope")[0] for run in runs])
+stats = ganesh.independent_chain_diagnostics(slopes)
+print(stats.rank_r_hat, stats.folded_r_hat, stats.r_hat)
+print(stats.ess_bulk, stats.ess_tail, stats.mcse_mean)
+```
+
+For an interacting ensemble sampler, use one statistic per sweep from
+each independent ensemble. The independent-run estimates are optional.
+A missing estimate is `None`. Two chains frozen at different values can
+produce an infinite R-hat.
+
 Each Rust wrapper exposes `to_rust` (or an `Into`/`TryInto` conversion) for downstream bindings.
 `PythonCallbackBundle` starts from an algorithm's normal Rust callbacks, accepts any downstream
 Rust `Observer` or `Terminator`, and can also append Python callables with `(step, status)`

@@ -43,6 +43,22 @@ class DownstreamPythonTest(unittest.TestCase):
         self.assertEqual(report.message.completed_steps, 0)
         self.assertEqual(report.evals.f, 0)
 
+    def test_independent_runs_and_unavailable_estimates(self):
+        runs = np.random.default_rng(17).normal(size=(4, 256))
+        d = ganesh.independent_chain_diagnostics(runs[:, ::2])
+        self.assertIsInstance(d, ganesh.IndependentChainDiagnostics)
+        self.assertEqual(d.r_hat, max(d.rank_r_hat, d.folded_r_hat))
+        self.assertGreater(d.ess_bulk, 0)
+        self.assertGreater(d.ess_tail, 0)
+        self.assertGreater(d.mcse_mean, 0)
+        frozen = ganesh.independent_chain_diagnostics([[1.0] * 16, [2.0] * 16])
+        self.assertEqual(frozen.r_hat, np.inf)
+        self.assertIsNone(frozen.ess_bulk)
+        self.assertIsNone(frozen.ess_tail)
+        self.assertIsNone(frozen.mcse_mean)
+        with self.assertRaises(ganesh.GaneshConfigError):
+            ganesh.independent_chain_diagnostics(runs[:1])
+
     def test_convergence_and_step_limit(self):
         report = minimize(quadratic, self.init, self.config, ganesh.MaxSteps(10))
         self.assertIsInstance(report, ganesh.MinimizationSummary)
@@ -135,6 +151,9 @@ class DownstreamPythonTest(unittest.TestCase):
             ('ESSMove', 'global_move', 'ESSMove'),
             ('SamplingPlan', 'stride', 'int'),
             ('MCMCSummary', 'draw_sweeps', 'int'),
+            ('MCMCSummary', 'diagnostics', 'MCMCDiagnostics'),
+            ('MCMCSummary', 'mean_acceptance_rate', 'float'),
+            ('IndependentChainDiagnostics', 'ess_bulk', 'float | None'),
         ):
             method = next(
                 node

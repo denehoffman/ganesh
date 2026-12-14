@@ -16,7 +16,7 @@ fn extract_vector(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
         .map_err(|_| PyValueError::new_err("expected a one-dimensional float64 array or sequence"))
 }
 
-fn extract_matrix(value: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
+pub(super) fn extract_matrix(value: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
     if let Ok(array) = value.extract::<PyReadonlyArray2<'_, f64>>() {
         return Ok(array
             .as_array()
