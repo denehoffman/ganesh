@@ -570,7 +570,9 @@ impl SearchState {
         let sample = if singleton {
             Some((entry.domain.clone(), box_value))
         } else if midpoint_needed {
-            let point = entry.domain.midpoint().expect("finite box has a midpoint");
+            let point = entry.domain.midpoint().ok_or_else(|| {
+                GaneshError::NumericalError("could not compute the search box midpoint".into())
+            })?;
             let known = self
                 .progress
                 .best_sample
@@ -638,7 +640,7 @@ impl SearchState {
             self.record_sample(point.clone(), *value, Some(&entry));
         }
         if lower <= self.upper {
-            if let Some((left, right)) = bisect_box(
+            if let Some(children) = bisect_box(
                 &entry.domain,
                 &self.root,
                 config.taylor_bounds,
@@ -648,7 +650,7 @@ impl SearchState {
                 if track_sample {
                     self.best_sample_sequence = None;
                 }
-                for child in [left, right] {
+                for child in children {
                     let model_lower = child_model.map_or(lower, |((point, value), gradient)| {
                         let bound = mean_value(&child, point, gradient, *value);
                         if bound.is_empty() {
@@ -720,13 +722,18 @@ fn contains_point(domain: &[Interval], point: &[Interval]) -> bool {
         .all(|(axis, coordinate)| axis.inf() <= coordinate.inf() && coordinate.sup() <= axis.sup())
 }
 
+// Compute (sup - inf) / 2 without overflowing when the endpoints are far apart.
+fn half_width(axis: Interval) -> f64 {
+    axis.sup().midpoint(-axis.inf())
+}
+
 fn relative_width(axis: Interval, root: Interval) -> f64 {
     if axis.is_singleton() {
         0.0
     } else if root.wid().is_finite() {
         axis.wid() / root.wid()
     } else {
-        (axis.sup() * 0.5 - axis.inf() * 0.5) / (root.sup() * 0.5 - root.inf() * 0.5)
+        half_width(axis) / half_width(root)
     }
 }
 
@@ -761,7 +768,7 @@ fn bisect_box(
     root: &[Interval],
     taylor: bool,
     gradient: Option<&[Interval]>,
-) -> Option<(Vec<Interval>, Vec<Interval>)> {
+) -> Option<[Vec<Interval>; 2]> {
     let gradient = gradient.filter(|gradient| {
         gradient
             .iter()
@@ -778,7 +785,7 @@ fn bisect_box(
             if width.is_finite() {
                 width.log2()
             } else {
-                (w.sup() * 0.5 - w.inf() * 0.5).log2() + 1.0
+                half_width(w).log2() + 1.0
             }
         };
         let score = match (taylor, gradient) {
@@ -795,7 +802,7 @@ fn bisect_box(
     let mut right = left.clone();
     left[i] = a;
     right[i] = b;
-    Some((left, right))
+    Some([left, right])
 }
 
 /// An in-memory checkpoint of a certified search.
@@ -1039,5 +1046,26 @@ where
             Arc::make_mut(&mut search).seed_point = Some(point.clone());
         }
         Ok((self.start_run(search, config), checkpoint.next_step))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bisect_box, relative_width, Interval, IntervalOps};
+
+    #[test]
+    fn taylor_search_distinguishes_axes_even_when_both_widths_overflow() {
+        let max = f64::MAX;
+        let shorter = Interval::new(-max, max * 0.5);
+        let longer = Interval::new(-max, max);
+        let domain = [shorter, longer];
+        assert!((relative_width(shorter, longer) - 0.75).abs() < f64::EPSILON);
+        assert_eq!(
+            bisect_box(&domain, &domain, true, Some(&[Interval::ONE; 2])),
+            Some([
+                vec![shorter, Interval::new(-max, 0.0)],
+                vec![shorter, Interval::new(0.0, max)],
+            ])
+        );
     }
 }
