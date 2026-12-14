@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.2](https://github.com/denehoffman/ganesh/compare/v0.32.1...v0.32.2) (2026-12-14)
+
+
+### Features
+
+* **profile:** Support custom refits and stopping at stationary warm starts ([4881222](https://github.com/denehoffman/ganesh/commit/4881222de63ed3d2cfc6fe2aee852983f801c0f2))
+* **python:** Expose named MCMC traces and chain diagnostics ([a1742b1](https://github.com/denehoffman/ganesh/commit/a1742b1587502fc0483c7d90e50c042038e6efa8))
+
+
+### Bug Fixes
+
+* **certified:** Handle missing midpoints and compare wide search boxes safely ([723bcbe](https://github.com/denehoffman/ganesh/commit/723bcbe1f9a5a07933462657ac0630b3557285e4))
+
 ## [0.32.1](https://github.com/denehoffman/ganesh/compare/v0.32.0...v0.32.1) (2026-12-13)
 
 
