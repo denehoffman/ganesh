@@ -440,6 +440,15 @@ impl<T: RandomScalar> ESSMove<T> {
             _ => Ok(()),
         }
     }
+
+    fn mixture_components(self, walker_count: usize) -> Option<usize> {
+        match self {
+            Self::Global { components, .. } if (2..walker_count).contains(&components) => {
+                Some(components)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Configuration for linear-algebra-generic ensemble slice sampling.
@@ -606,6 +615,25 @@ where
         Ok(())
     }
 
+    fn validate_walker_count(&self, walkers: &[Vector<T, B>]) -> GaneshResult<()> {
+        let dimension = walkers[0].len();
+        let minimum = dimension + 2;
+        if walkers.len() < minimum
+            && !self.moves.as_ref().is_some_and(|moves| {
+                moves
+                    .entries
+                    .iter()
+                    .any(|&(movement, _)| movement.mixture_components(walkers.len()).is_some())
+            })
+        {
+            return Err(GaneshError::ConfigError(format!(
+                "ESS requires at least {minimum} walkers in {dimension} dimensions \
+                 when all moves use differential or Gaussian directions"
+            )));
+        }
+        Ok(())
+    }
+
     /// Send selected completed sweeps to an output callback.
     pub fn with_sample_stream(mut self, stream: SampleStream<T, B>) -> Self {
         self.sample_stream = Some(stream);
@@ -632,6 +660,9 @@ pub struct ESSInit<T: RandomScalar = f64, B: LinearAlgebra<T> = NalgebraProvider
 
 impl<T: RandomScalar, B: LinearAlgebra<T>> ESSInit<T, B> {
     /// Validate and store starting walker positions.
+    ///
+    /// This checks the three-walker minimum and the shape of the ensemble.
+    /// The sampler checks the dimension-dependent minimum when the moves are known.
     pub fn new(walkers: Vec<Vector<T, B>>) -> crate::error::GaneshResult<Self> {
         validate_walkers(&walkers, "ESS", 3)?;
         Ok(Self { walkers })
@@ -641,8 +672,13 @@ impl<T: RandomScalar, B: LinearAlgebra<T>> ESSInit<T, B> {
 /// Scalar- and linear-algebra-generic ensemble slice sampler.
 ///
 /// Each group constructs directions from its current complementary walkers.
-/// For full-dimensional sampling with differential or Gaussian moves, the initial
-/// walkers must affinely span the sampling space.
+/// With only differential or Gaussian directions, including the default differential
+/// move, ESS needs at least `d + 2` walkers in `d` dimensions. With `d + 1` walkers
+/// these directions preserve the starting simplex's signed volume. This count is a
+/// lower bound, and the initial walkers must also affinely span the sampling space.
+/// A positive-weight global move can avoid this restriction if its component count
+/// is smaller than the walker count. A global move with too few complementary
+/// walkers falls back to Gaussian directions.
 ///
 /// # References
 ///
@@ -910,12 +946,7 @@ where
             .moves
             .as_ref()
             .map_or(ESSMove::Differential, |moves| moves.draw(&mut rng));
-        let mixture_components = match selected_move {
-            ESSMove::Global { components, .. } if (2..walkers.len()).contains(&components) => {
-                Some(components)
-            }
-            _ => None,
-        };
+        let mixture_components = selected_move.mixture_components(walkers.len());
         let minimum_complement = mixture_components.unwrap_or(2);
         let mut remaining_expansions = config.max_shrink_steps;
         for (active, complement) in ensemble_groups(walkers.len(), minimum_complement, &mut rng) {
@@ -1015,7 +1046,10 @@ where
         init: &Self::Init,
         config: &Self::Config,
     ) -> Result<(), E> {
-        if let Err(error) = config.validate_sampling_plan() {
+        if let Err(error) = config
+            .validate_sampling_plan()
+            .and_then(|()| config.validate_walker_count(&init.walkers))
+        {
             status.reset();
             status.sampling_plan = config.sampling_plan;
             status.message.fail_with_message(error.to_string());

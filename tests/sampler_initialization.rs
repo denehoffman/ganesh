@@ -1,10 +1,12 @@
 use std::{cell::Cell, convert::Infallible};
 
 use ganesh::{
-    algorithms::mcmc::{AIESConfig, AIESInit, ESSConfig, ESSInit, EnsembleStatus, AIES, ESS},
+    algorithms::mcmc::{
+        AIESConfig, AIESInit, ESSConfig, ESSInit, ESSMove, EnsembleStatus, AIES, ESS,
+    },
     core::{Callbacks, MCMCSummary, MaxSteps},
     error::GaneshResult,
-    traits::{Algorithm, IdentityTransform, LogDensity, StatusType, Transform},
+    traits::{Algorithm, IdentityTransform, LogDensity, StatusType, StopReason, Transform},
     Bounds, Matrix, NalgebraProvider, Vector,
 };
 
@@ -69,6 +71,84 @@ fn assert_rejected(summary: &MCMCSummary, expected_message: &str, evaluations: u
     assert_eq!(summary.evals.f(), evaluations);
     assert!(summary.chain.is_empty());
     assert_eq!(summary.dimension, (0, 0, 0));
+}
+
+#[test]
+fn ess_rejects_too_few_walkers_for_complement_directions() {
+    let problem = CountedDensity::new(0.0);
+    let walkers = vec![
+        [0.01, 0.01].into(),
+        [0.99, 0.01].into(),
+        [0.01, 0.99].into(),
+    ];
+    for config in [
+        ESSConfig::default(),
+        ESSConfig::default()
+            .with_moves([ESSMove::differential(1.0)])
+            .unwrap(),
+        ESSConfig::default()
+            .with_moves([ESSMove::gaussian(1.0)])
+            .unwrap(),
+        ESSConfig::default()
+            .with_moves([ESSMove::global(1.0)])
+            .unwrap(),
+        ESSConfig::default()
+            .with_moves([
+                ESSMove::differential(1.0),
+                ESSMove::custom_global(0.0, None, None, Some(2)).unwrap(),
+            ])
+            .unwrap(),
+    ] {
+        let summary = ESS::<f64>::default()
+            .process(
+                &problem,
+                &(),
+                ESSInit::new(walkers.clone()).unwrap(),
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(0)),
+            )
+            .unwrap();
+        assert_eq!(
+            summary.message.stop_reason(),
+            Some(StopReason::InvalidInitialization)
+        );
+        assert_rejected(&summary, "requires at least 4 walkers in 2 dimensions", 0);
+    }
+    assert_eq!(problem.calls.get(), 0);
+}
+
+#[test]
+fn ess_accepts_minimum_ensembles_and_allows_eligible_global_moves() {
+    let problem = CountedDensity::new(0.0);
+    let simplex = vec![[0.0, 0.0].into(), [1.0, 0.0].into(), [0.0, 1.0].into()];
+    let mut four = simplex.clone();
+    four.push([1.0, 1.0].into());
+    let global = ESSConfig::default()
+        .with_moves([ESSMove::custom_global(1.0, None, None, Some(2)).unwrap()])
+        .unwrap();
+    assert!(ESSInit::<f64>::new(vec![[-1.0].into(), [1.0].into()]).is_err());
+    for (walkers, config) in [
+        (
+            vec![[-1.0].into(), [0.0].into(), [1.0].into()],
+            ESSConfig::default(),
+        ),
+        (four, ESSConfig::default()),
+        (simplex, global),
+    ] {
+        let walker_count = walkers.len();
+        let summary = ESS::<f64>::default()
+            .process(
+                &problem,
+                &(),
+                ESSInit::new(walkers).unwrap(),
+                config,
+                Callbacks::empty().with_terminator(MaxSteps(0)),
+            )
+            .unwrap();
+        assert_eq!(summary.message.stop_reason(), Some(StopReason::StepLimit));
+        assert_eq!(summary.evals.f(), walker_count);
+        assert_eq!(summary.chain.len(), walker_count);
+    }
 }
 
 #[test]
