@@ -133,7 +133,7 @@ release_please_workflow = Workflow(
             runs_on='ubuntu-latest',
             steps=[
                 Checkout(),
-                ReleasePlease(id='release', token=context.secrets.RELEASE_PLEASE),
+                ReleasePlease(version='v5', id='release', token=context.secrets.RELEASE_PLEASE),
                 script(
                     'cargo publish',
                     condition=ReleasePlease.releases_created('release').from_json_to_bool(),
