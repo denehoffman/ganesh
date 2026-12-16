@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.3](https://github.com/denehoffman/ganesh/compare/v0.32.2...v0.32.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ess:** Reject undersized ensembles for differential and Gaussian moves ([#112](https://github.com/denehoffman/ganesh/issues/112)) ([c9e939e](https://github.com/denehoffman/ganesh/commit/c9e939e4458172d1f3e8dac4f1171ce47cc0206b))
+
 ## [0.32.2](https://github.com/denehoffman/ganesh/compare/v0.32.1...v0.32.2) (2026-12-14)
 
 

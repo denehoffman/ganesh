@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "ciborium",
  "ctrlc",
